@@ -149,9 +149,16 @@ const state = {
     pending: '',
     inFlight: false,
     frameUrl: '',
+    frameBlob: null,
     frameLoading: false,
     latestTimer: null,
     frameTimer: null,
+  },
+  datasetCapture: {
+    type: 'positive',
+    expectedClass: 'recyclable',
+    session: `capture-${new Date().toISOString().slice(0, 10).replaceAll('-', '')}`,
+    inFlight: false,
   },
   voice: {
     status: null,
@@ -1183,6 +1190,7 @@ function renderVision() {
         : '等待识别结果；结果超过 3 秒未更新会自动失效。';
     }
   }
+  renderDatasetCapture();
 }
 
 async function refreshVision() {
@@ -1214,6 +1222,7 @@ async function loadVisionFrame() {
     if (!response.ok) throw new Error(`画面获取失败（HTTP ${response.status}）`);
     const blob = await response.blob();
     if (!blob || !blob.size) return;
+    vision.frameBlob = blob;
     const url = URL.createObjectURL(blob);
     const previous = vision.frameUrl;
     vision.frameUrl = url;
@@ -1239,6 +1248,7 @@ function clearVisionFrame() {
     URL.revokeObjectURL(vision.frameUrl);
     vision.frameUrl = '';
   }
+  vision.frameBlob = null;
   const image = $('#visionPreview');
   if (image) {
     image.removeAttribute('src');
@@ -1285,6 +1295,146 @@ function stopVisionPolling() {
     clearInterval(vision.frameTimer);
     vision.frameTimer = null;
   }
+}
+
+function renderDatasetCapture() {
+  const capture = state.datasetCapture;
+  const expectedClass = $('#datasetExpectedClass');
+  if (expectedClass) expectedClass.disabled = capture.type === 'negative' || capture.inFlight;
+  const status = $('#datasetCaptureStatus');
+  if (status) {
+    status.textContent = capture.inFlight
+      ? '正在准备下载…'
+      : capture.type === 'negative'
+        ? '将下载纯地图背景 JPG 与空 LabelMe JSON。'
+        : '将下载 JPG 与待标注 JSON；之后需框住完整方块。';
+  }
+  const button = $('#datasetCaptureBtn');
+  if (button) {
+    button.disabled = capture.inFlight || !state.vision.frameBlob;
+    button.textContent = capture.inFlight ? '采集中…' : capture.type === 'negative' ? '采集负样本' : '采集正样本';
+  }
+}
+
+function safeCaptureSession(value) {
+  const normalized = value.trim();
+  if (!/^[A-Za-z0-9_-]{3,64}$/.test(normalized)) {
+    throw new Error('会话名只能使用英文、数字、连字符和下划线（3–64 位）');
+  }
+  return normalized;
+}
+
+function downloadBlob(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.style.display = 'none';
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function imageDimensions(blob) {
+  if ('createImageBitmap' in window) {
+    const bitmap = await createImageBitmap(blob);
+    const dimensions = { width: bitmap.width, height: bitmap.height };
+    bitmap.close();
+    return dimensions;
+  }
+  const url = URL.createObjectURL(blob);
+  try {
+    const image = new Image();
+    await new Promise((resolve, reject) => {
+      image.onload = resolve;
+      image.onerror = () => reject(new Error('无法读取摄像头图片尺寸'));
+      image.src = url;
+    });
+    return { width: image.naturalWidth, height: image.naturalHeight };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function nextCaptureIndex(session, type, expectedClass) {
+  const key = `robotarm.datasetCapture.${session}.${type}.${expectedClass}`;
+  const current = Number.parseInt(localStorage.getItem(key) || '0', 10) || 0;
+  const next = current + 1;
+  localStorage.setItem(key, String(next));
+  return next;
+}
+
+async function captureDatasetSample() {
+  const capture = state.datasetCapture;
+  if (capture.inFlight) return;
+  capture.inFlight = true;
+  renderDatasetCapture();
+  try {
+    const session = safeCaptureSession(capture.session);
+    const response = await fetch(api.visionFrameUrl(), { cache: 'no-store' });
+    if (response.status === 204) throw new Error('摄像头暂无画面，请先开启摄像头');
+    if (!response.ok) throw new Error(`画面获取失败（HTTP ${response.status}）`);
+    const imageBlob = await response.blob();
+    if (!imageBlob.size) throw new Error('摄像头返回了空图片');
+    const { width, height } = await imageDimensions(imageBlob);
+    const expectedClass = capture.type === 'negative' ? 'background' : capture.expectedClass;
+    const index = nextCaptureIndex(session, capture.type, expectedClass);
+    const stem = `${session}_${capture.type}_${expectedClass}_${String(index).padStart(4, '0')}`;
+    const imageName = `${stem}.jpg`;
+    const annotation = {
+      version: '5.0.1',
+      flags: {
+        capture_type: capture.type,
+        review_status: capture.type === 'negative'
+          ? 'pending_background_review'
+          : 'pending_complete_block_annotation',
+        expected_class: expectedClass,
+        capture_source: 'vision-dashboard',
+      },
+      shapes: [],
+      imagePath: imageName,
+      imageData: null,
+      imageHeight: height,
+      imageWidth: width,
+    };
+    downloadBlob(imageBlob, imageName);
+    downloadBlob(
+      new Blob([JSON.stringify(annotation, null, 2)], { type: 'application/json' }),
+      `${stem}.json`,
+    );
+    toast(`已下载 ${imageName} 与同名 JSON；浏览器首次使用时请允许多文件下载`, 'success');
+  } catch (error) {
+    toast(`采集失败：${error.message}`, 'error');
+  } finally {
+    capture.inFlight = false;
+    renderDatasetCapture();
+  }
+}
+
+function bindDatasetCaptureControls() {
+  const type = $('#datasetCaptureType');
+  if (type) {
+    type.addEventListener('change', () => {
+      state.datasetCapture.type = type.value;
+      renderDatasetCapture();
+    });
+  }
+  const expectedClass = $('#datasetExpectedClass');
+  if (expectedClass) {
+    expectedClass.addEventListener('change', () => {
+      state.datasetCapture.expectedClass = expectedClass.value;
+    });
+  }
+  const session = $('#datasetSession');
+  if (session) {
+    session.value = state.datasetCapture.session;
+    session.addEventListener('input', () => {
+      state.datasetCapture.session = session.value;
+    });
+  }
+  const button = $('#datasetCaptureBtn');
+  if (button) button.addEventListener('click', captureDatasetSample);
 }
 
 /* ------------------------------ 语音识别 ------------------------------ */
@@ -1680,6 +1830,12 @@ function bindNavigation() {
   $$('.nav-item').forEach(item => {
     item.addEventListener('click', () => switchView(item.dataset.view));
   });
+  $$('[data-goto-capture]').forEach(item => {
+    item.addEventListener('click', () => {
+      switchView('vision');
+      requestAnimationFrame(() => $('#datasetCapturePanel')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
+    });
+  });
   $$('[data-goto]').forEach(item => {
     item.addEventListener('click', () => switchView(item.dataset.goto));
   });
@@ -2017,6 +2173,7 @@ function init() {
   bindRobotControls();
   bindGestureControls();
   bindVisionControls();
+  bindDatasetCaptureControls();
   bindVoiceControls();
   renderAll();
   renderGesture();
