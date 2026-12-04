@@ -1,10 +1,9 @@
 #!/usr/bin/env python3
 """Run local YOLO inference on the latest frame from the 200DK.
 
-The detector emits a standard ``DetectionResult`` JSON only after a class is
-stable across consecutive frames.  It never opens Arm_Lib or posts a PickTask.
-An optional callback is for a backend endpoint agreed by the team; it is not
-enabled by default.
+The detector publishes every visible box so the web UI can draw all objects in
+the camera view, and keeps a primary detection for the manual \"分拣该物体\"
+button.  It never opens Arm_Lib or posts a PickTask.
 """
 
 from __future__ import annotations
@@ -14,7 +13,7 @@ import json
 import time
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 from urllib.error import URLError
 from urllib.request import Request, urlopen
 
@@ -23,9 +22,9 @@ import numpy as np
 from ultralytics import YOLO
 
 try:
-    from vision.detection_gate import DetectionCandidate, DetectionGate
+    from vision.detection_gate import DetectionCandidate
 except ImportError:  # Supports direct execution from src/vision.
-    from detection_gate import DetectionCandidate, DetectionGate
+    from detection_gate import DetectionCandidate
 
 
 def fetch_frame(url: str, timeout_s: float) -> np.ndarray:
@@ -37,57 +36,29 @@ def fetch_frame(url: str, timeout_s: float) -> np.ndarray:
     return frame
 
 
-def box_iou(first: DetectionCandidate, second: DetectionCandidate) -> float:
-    """Return IoU for two xyxy boxes without requiring another ML package."""
-
-    ax1, ay1, ax2, ay2 = first.bbox_xyxy
-    bx1, by1, bx2, by2 = second.bbox_xyxy
-    intersection_left, intersection_top = max(ax1, bx1), max(ay1, by1)
-    intersection_right, intersection_bottom = min(ax2, bx2), min(ay2, by2)
-    intersection = max(0.0, intersection_right - intersection_left) * max(
-        0.0, intersection_bottom - intersection_top
-    )
-    first_area = max(0.0, ax2 - ax1) * max(0.0, ay2 - ay1)
-    second_area = max(0.0, bx2 - bx1) * max(0.0, by2 - by1)
-    union = first_area + second_area - intersection
-    return 0.0 if union <= 0 else intersection / union
-
-
-def frame_candidates(result: Any, duplicate_iou: float) -> List[DetectionCandidate]:
-    """Return all class-aware, non-overlapping candidates in a frame.
-
-    Ultralytics already performs NMS, but this small second pass removes the
-    partially overlapping duplicate boxes observed in close-up course images.
-    Different categories are never suppressed against each other.
-    """
-
+def all_candidates(result: Any, min_confidence: float) -> list[DetectionCandidate]:
+    """返回当前帧中所有超过置信度阈值的检测框，供前端逐个展示。"""
     if result.boxes is None or len(result.boxes) == 0:
         return []
-    raw = []
-    for bbox, class_index, confidence in zip(
-        result.boxes.xyxy.cpu().tolist(),
-        result.boxes.cls.cpu().tolist(),
-        result.boxes.conf.cpu().tolist(),
-    ):
-        raw.append(
+    candidates: list[DetectionCandidate] = []
+    names = result.names
+    for index in range(len(result.boxes)):
+        confidence = float(result.boxes.conf[index].item())
+        if confidence < min_confidence:
+            continue
+        bbox = result.boxes.xyxy[index].cpu().tolist()
+        class_index = int(result.boxes.cls[index].item())
+        candidates.append(
             DetectionCandidate(
-                class_id=str(result.names[int(class_index)]),
-                confidence=float(confidence),
+                class_id=str(names[class_index]),
+                confidence=confidence,
                 bbox_xyxy=tuple(float(value) for value in bbox),
             )
         )
-    selected: List[DetectionCandidate] = []
-    for candidate in sorted(raw, key=lambda item: item.confidence, reverse=True):
-        duplicate = any(
-            candidate.class_id == existing.class_id and box_iou(candidate, existing) >= duplicate_iou
-            for existing in selected
-        )
-        if not duplicate:
-            selected.append(candidate)
-    return selected
+    return candidates
 
 
-def detection_result(candidate: DetectionCandidate, frame_shape: Tuple[int, int], elapsed_ms: float) -> Dict[str, Any]:
+def detection_item(candidate: DetectionCandidate, frame_shape: Tuple[int, int]) -> Dict[str, Any]:
     height, width = frame_shape
     left, top, right, bottom = candidate.bbox_xyxy
     left = max(0, min(int(round(left)), width - 1))
@@ -95,15 +66,46 @@ def detection_result(candidate: DetectionCandidate, frame_shape: Tuple[int, int]
     right = max(left + 1, min(int(round(right)), width))
     bottom = max(top + 1, min(int(round(bottom)), height))
     box_width, box_height = right - left, bottom - top
-    captured_at = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
     return {
-        "frame_id": "vision-" + captured_at,
         "class_id": candidate.class_id,
         "confidence": round(candidate.confidence, 4),
         "bbox_px": [left, top, box_width, box_height],
         "center_px": [left + box_width // 2, top + box_height // 2],
-        "inference_ms": round(elapsed_ms, 2),
     }
+
+
+def detection_payload(
+    candidates: list[DetectionCandidate],
+    frame_shape: Tuple[int, int],
+    elapsed_ms: float,
+    fallback_class: str = "other",
+) -> Dict[str, Any]:
+    """组装一帧的检测结果：检测列表 + 供现有分拣按钮使用的首选目标。"""
+    captured_at = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S.%fZ")
+    items = [detection_item(candidate, frame_shape) for candidate in candidates]
+    payload: Dict[str, Any] = {
+        "frame_id": "vision-" + captured_at,
+        "inference_ms": round(elapsed_ms, 2),
+        "count": len(items),
+        "detections": items,
+    }
+    if candidates:
+        # 分拣按钮对应的首选目标取「离画面中心最近」的框：机械臂在桌面中央抓取，
+        # 这样多个物体同时出现时，类别的选择与实际抓取位置一致。
+        height, width = frame_shape
+        center_x, center_y = width / 2.0, height / 2.0
+        primary = min(
+            candidates,
+            key=lambda candidate: (
+                ((candidate.bbox_xyxy[0] + candidate.bbox_xyxy[2]) / 2.0 - center_x) ** 2
+                + ((candidate.bbox_xyxy[1] + candidate.bbox_xyxy[3]) / 2.0 - center_y) ** 2
+            ),
+        )
+        payload.update(detection_item(primary, frame_shape))
+    else:
+        # 顶层 class_id 只为兼容后端现有校验；前端以 detections 列表为准。
+        payload["class_id"] = fallback_class
+    return payload
 
 
 def post_json(url: str, payload: Dict[str, Any], timeout_s: float) -> None:
@@ -114,25 +116,18 @@ def post_json(url: str, payload: Dict[str, Any], timeout_s: float) -> None:
             raise RuntimeError("callback returned HTTP %d" % response.status)
 
 
-def draw_preview(frame: np.ndarray, candidates: List[DetectionCandidate]) -> np.ndarray:
+def draw_preview(frame: np.ndarray, candidates: list[DetectionCandidate]) -> np.ndarray:
     preview = frame.copy()
-    colors = {
-        "recyclable": (255, 120, 0),
-        "hazardous": (0, 0, 255),
-        "kitchen": (0, 180, 0),
-        "other": (0, 210, 255),
-    }
     for candidate in candidates:
         left, top, right, bottom = (int(round(value)) for value in candidate.bbox_xyxy)
-        color = colors.get(candidate.class_id, (255, 255, 255))
-        cv2.rectangle(preview, (left, top), (right, bottom), color, 2)
+        cv2.rectangle(preview, (left, top), (right, bottom), (0, 255, 0), 2)
         cv2.putText(
             preview,
             "%s %.2f" % (candidate.class_id, candidate.confidence),
             (left, max(22, top - 8)),
             cv2.FONT_HERSHEY_SIMPLEX,
             0.7,
-            color,
+            (0, 255, 0),
             2,
         )
     return preview
@@ -144,15 +139,6 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--frame-url", required=True, help="200DK GET /frame URL")
     parser.add_argument("--callback-url", help="optional team-agreed backend URL for DetectionResult JSON")
     parser.add_argument("--min-confidence", type=float, default=0.50)
-    parser.add_argument(
-        "--duplicate-iou",
-        type=float,
-        default=0.45,
-        help="suppress same-class overlapping boxes at or above this IoU",
-    )
-    parser.add_argument("--confirm-frames", type=int, default=5)
-    parser.add_argument("--confirm-min", type=int, default=4)
-    parser.add_argument("--absence-frames", type=int, default=3)
     parser.add_argument("--poll-interval-ms", type=int, default=100)
     parser.add_argument("--timeout-s", type=float, default=3.0)
     parser.add_argument("--preview", action="store_true", help="show annotated local preview; press Q to exit")
@@ -162,71 +148,35 @@ def parse_args() -> argparse.Namespace:
 
 def main() -> int:
     args = parse_args()
-    if not 0.0 <= args.min_confidence <= 1.0 or not 0.0 <= args.duplicate_iou <= 1.0:
-        raise SystemExit("--min-confidence and --duplicate-iou must be between 0 and 1")
+    if not 0.0 <= args.min_confidence <= 1.0:
+        raise SystemExit("--min-confidence must be between 0 and 1")
     if not args.model.is_file():
         raise SystemExit("model weight does not exist: %s" % args.model)
     model = YOLO(str(args.model))
-    class_names = sorted(str(value) for value in model.names.values())
-    gates = {
-        class_id: DetectionGate(
-            confirm_frames=args.confirm_frames,
-            confirm_min=args.confirm_min,
-            min_confidence=args.min_confidence,
-            absence_frames=args.absence_frames,
-        )
-        for class_id in class_names
-    }
     processed = 0
-    # The backend considers a result older than three seconds stale. Keep a
-    # heartbeat for each class independently so one visible colour cannot
-    # hide another from the shared frontend.
-    last_emitted: Dict[str, Tuple[Dict[str, Any], float]] = {}
-    print("Detector started. It only emits stable DetectionResult JSON; it never commands the arm.")
+    last_class: Optional[str] = None
+    print("Detector started. It posts all visible detections; it never commands the arm.")
     try:
         while args.max_frames <= 0 or processed < args.max_frames:
             started = time.perf_counter()
             try:
                 frame = fetch_frame(args.frame_url, args.timeout_s)
                 result = model.predict(source=frame, imgsz=640, conf=args.min_confidence, verbose=False)[0]
-                candidates = frame_candidates(result, args.duplicate_iou)
+                candidates = all_candidates(result, args.min_confidence)
             except (RuntimeError, URLError, TimeoutError, cv2.error) as exc:
                 print(json.dumps({"vision_error": str(exc)}, ensure_ascii=False), flush=True)
                 time.sleep(args.poll_interval_ms / 1000.0)
                 continue
             elapsed_ms = (time.perf_counter() - started) * 1000.0
-            # The course scenario has one block per colour/class.  Each class
-            # owns an independent confirmation gate, so all four classes can
-            # be emitted from the same stable frame window.
-            best_by_class = {}
-            for candidate in candidates:
-                if candidate.class_id not in best_by_class:
-                    best_by_class[candidate.class_id] = candidate
-            now = time.monotonic()
-            for class_id, gate in gates.items():
-                candidate = best_by_class.get(class_id)
-                confirmed = gate.update(candidate)
-                if confirmed is not None:
-                    payload = detection_result(confirmed, frame.shape[:2], elapsed_ms)
-                    print(json.dumps(payload, ensure_ascii=False), flush=True)
-                else:
-                    previous = last_emitted.get(class_id)
-                    if (
-                        candidate is None
-                        or previous is None
-                        or candidate.confidence < args.min_confidence
-                        or now - previous[1] < 1.0
-                    ):
-                        continue
-                    # The same class remains visible: repost the last stable
-                    # result once a second to prevent the backend timing out.
-                    payload = previous[0]
-                last_emitted[class_id] = (payload, now)
-                if args.callback_url:
-                    try:
-                        post_json(args.callback_url, payload, args.timeout_s)
-                    except (RuntimeError, URLError, TimeoutError) as exc:
-                        print(json.dumps({"callback_error": str(exc), "payload": payload}, ensure_ascii=False), flush=True)
+            payload = detection_payload(candidates, frame.shape[:2], elapsed_ms, last_class or "other")
+            if candidates:
+                last_class = payload["class_id"]
+                print(json.dumps(payload, ensure_ascii=False), flush=True)
+            if args.callback_url:
+                try:
+                    post_json(args.callback_url, payload, args.timeout_s)
+                except (RuntimeError, URLError, TimeoutError) as exc:
+                    print(json.dumps({"callback_error": str(exc), "payload": payload}, ensure_ascii=False), flush=True)
             if args.preview:
                 cv2.imshow("Block detection (Q to quit)", draw_preview(frame, candidates))
                 if cv2.waitKey(1) & 0xFF in (ord("q"), ord("Q")):
