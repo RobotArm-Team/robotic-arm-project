@@ -127,6 +127,12 @@ button, input, select {
   gap: 6px;
 }
 
+.nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 .nav-item {
   display: flex;
   align-items: center;
@@ -157,6 +163,27 @@ button, input, select {
   background: linear-gradient(90deg, rgba(56, 189, 248, 0.16), rgba(56, 189, 248, 0.04));
   border-color: rgba(56, 189, 248, 0.28);
   color: #d7f1ff;
+}
+
+.nav-subitem {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: calc(100% - 16px);
+  margin-left: 16px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--faint);
+  cursor: pointer;
+  font-size: 12px;
+  text-align: left;
+}
+
+.nav-subitem:hover {
+  background: rgba(148, 163, 184, 0.08);
+  color: var(--text);
 }
 
 .sidebar-foot {
@@ -1912,6 +1939,14 @@ code {
   margin: 0;
   font-weight: 700;
   color: #2f3a57;
+}
+
+.dataset-capture-panel {
+  margin-top: 20px;
+}
+
+.dataset-capture-actions {
+  margin-top: 16px;
 }
 
 .vision-overlay {
