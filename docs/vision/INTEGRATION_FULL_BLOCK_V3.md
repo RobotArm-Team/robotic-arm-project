@@ -4,7 +4,7 @@
 
 ## 联调顺序
 
-1. 组员拉取本分支，核对权重 SHA-256。PC 安装 `src/vision/requirements-train.txt` 的训练/推理依赖。
+1. 组员拉取本分支，运行 `git lfs install` 和 `git lfs pull` 下载权重，再核对 SHA-256。PC 安装 `src/vision/requirements-train.txt` 的训练/推理依赖。
 2. 200DK 只启动摄像头取帧服务 `src/vision/camera_frame_server.py`；不要运行机械臂动作代理。确认 `GET /health`、`GET /frame` 能返回画面。
 3. 在 PC 仓库根目录运行（按实际相机地址替换 URL）：
 
