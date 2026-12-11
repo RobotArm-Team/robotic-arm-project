@@ -1,3 +1,8 @@
+-- =============================================================
+-- H2 开发库建表脚本（默认 profile 使用）
+-- MySQL 版本见 db/migration/mysql/
+-- =============================================================
+
 -- 任务记录
 CREATE TABLE sort_task (
     task_id          VARCHAR(64)  NOT NULL PRIMARY KEY,
@@ -73,4 +78,39 @@ CREATE TABLE system_status (
     estop_active  BOOLEAN      NOT NULL,
     fault_cleared BOOLEAN      NOT NULL,
     updated_at    TIMESTAMP WITH TIME ZONE NOT NULL
+);
+
+-- 语音识别命令日志
+CREATE TABLE voice_command (
+    command_id  VARCHAR(64)  NOT NULL PRIMARY KEY,
+    text        VARCHAR(256) NOT NULL,
+    confidence  DOUBLE PRECISION NOT NULL,
+    captured_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    latency_ms  DOUBLE PRECISION NOT NULL,
+    is_command  BOOLEAN      NOT NULL
+);
+
+CREATE INDEX idx_voice_captured ON voice_command (captured_at);
+
+-- 手势识别事件日志
+CREATE TABLE gesture_event (
+    event_id       VARCHAR(64)  NOT NULL PRIMARY KEY,
+    gesture_type   VARCHAR(32)  NOT NULL,
+    gesture_code   INTEGER      NOT NULL,
+    confidence     DOUBLE PRECISION NOT NULL,
+    captured_at    TIMESTAMP WITH TIME ZONE NOT NULL,
+    latency_ms     DOUBLE PRECISION NOT NULL,
+    control_linked BOOLEAN      NOT NULL
+);
+
+CREATE INDEX idx_gesture_captured ON gesture_event (captured_at);
+
+-- 垃圾箱/料筐配置
+CREATE TABLE bin_config (
+    bin_id       VARCHAR(64) NOT NULL PRIMARY KEY,
+    class_id     VARCHAR(32) NOT NULL UNIQUE,
+    bin_label    VARCHAR(64) NOT NULL,
+    fill_level   INTEGER     NOT NULL,
+    max_capacity INTEGER     NOT NULL,
+    updated_at   TIMESTAMP WITH TIME ZONE NOT NULL
 );

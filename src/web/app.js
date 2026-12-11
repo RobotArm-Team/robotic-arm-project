@@ -146,7 +146,7 @@ const state = {
     latest: null,
     stale: false,
     message: '',
-    pending: '',
+    autoSort: { running: false, pending: false, cycles: 0, lastSort: null, status: '' },
     inFlight: false,
     frameUrl: '',
     frameBlob: null,
@@ -202,6 +202,8 @@ function formatDuration(value) {
   if (typeof value !== 'number' || Number.isNaN(value)) return '—';
   return value >= 1000 ? `${(value / 1000).toFixed(2)} s` : `${Math.round(value)} ms`;
 }
+
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 
 function classLabel(classId) {
   if (!classId) return '—';
@@ -279,7 +281,6 @@ const api = {
   visionStatus: () => api.request('/vision/status'),
   visionCameraStart: () => api.request('/vision/camera/start', { method: 'POST' }),
   visionCameraStop: () => api.request('/vision/camera/stop', { method: 'POST' }),
-  visionSort: classId => api.request('/vision/sort', { method: 'POST', body: { class_id: classId } }),
   visionFrameUrl: () => `${API_BASE}/vision/frame?t=${Date.now()}`,
   async voiceRequest(path, { method = 'GET' } = {}) {
     const options = {
@@ -1174,20 +1175,28 @@ function renderVision() {
       : '暂无识别结果';
   }
 
-  const sortBtn = $('#visionSortBtn');
-  if (sortBtn) {
-    sortBtn.disabled = !detection || Boolean(vision.pending);
-    sortBtn.textContent = vision.pending ? '下发中…' : '分拣该物体';
+  const auto = vision.autoSort;
+  const autoBtn = $('#visionAutoSortBtn');
+  if (autoBtn) {
+    autoBtn.disabled = Boolean(auto.pending);
+    autoBtn.textContent = auto.running ? '关闭垃圾分拣模式' : '开启垃圾分拣模式';
+    autoBtn.className = auto.running ? 'btn danger' : 'btn primary';
   }
+
   const sortHint = $('#visionSortHint');
   if (sortHint) {
-    if (detection) {
-      const prefix = detections.length > 1 ? `画面中有 ${detections.length} 个目标；` : '';
-      sortHint.textContent = `${prefix}将执行：抓取桌面中央物体并投放到「${classLabel(detection.class_id)}」料筐。`;
+    if (auto.running) {
+      const parts = ['自动分拣模式运行中', `已分拣 ${auto.cycles || 0} 件`];
+      if (auto.lastSort && auto.lastSort.ok) {
+        parts.push(`最近一次：${classLabel(auto.lastSort.class_id)}`);
+      } else if (auto.lastSort && auto.lastSort.error) {
+        parts.push(auto.lastSort.error);
+      }
+      sortHint.textContent = `${parts.join('；')}。`;
+    } else if (auto.status) {
+      sortHint.textContent = auto.status;
     } else {
-      sortHint.textContent = latest.stale
-        ? '目标已离开；结果超过 3 秒未更新会自动失效。'
-        : '等待识别结果；结果超过 3 秒未更新会自动失效。';
+      sortHint.textContent = '开启垃圾分拣模式后，机械臂会持续识别固定取件点，有垃圾就自动分拣。';
     }
   }
   renderDatasetCapture();
@@ -1198,11 +1207,19 @@ async function refreshVision() {
   if (vision.inFlight) return;
   vision.inFlight = true;
   try {
-    const data = await api.visionStatus();
+    const [data, robot] = await Promise.all([
+      api.visionStatus(),
+      api.robotState().catch(() => null),
+    ]);
     if (data) {
       vision.camera = data.camera || null;
       vision.latest = data.latest || null;
       vision.stale = Boolean(data.latest && data.latest.stale);
+    }
+    if (robot) {
+      vision.autoSort.running = robot.action === 'auto_sort';
+      vision.autoSort.cycles = typeof robot.auto_cycles === 'number' ? robot.auto_cycles : 0;
+      vision.autoSort.lastSort = robot.last_sort || null;
     }
   } catch (error) {
     vision.message = error.message || '视觉状态获取失败';
@@ -1210,6 +1227,67 @@ async function refreshVision() {
     vision.inFlight = false;
   }
   renderVision();
+}
+
+/** 自动分拣模式开关：开启后板子循环识别固定取件点并分拣，关闭后停止识别。 */
+async function toggleAutoSort() {
+  const vision = state.vision;
+  const auto = vision.autoSort;
+  if (auto.pending) return;
+  const wasRunning = auto.running;
+  auto.pending = true;
+  renderVision();
+  try {
+    if (wasRunning) {
+      await api.robotStop();
+      auto.status = '已关闭垃圾分拣模式，不再自动识别分拣。';
+      toast('已关闭垃圾分拣模式');
+      // 等机械臂停下后重新下探，让画面继续对着桌面
+      try {
+        for (let i = 0; i < 12; i += 1) {
+          await delay(500);
+          const st = await api.robotState();
+          if (st && !st.busy) break;
+        }
+        if (vision.camera && vision.camera.running) {
+          await api.visionCameraStart();
+        }
+      } catch {
+        // 停止过程中的轮询失败可忽略
+      }
+    } else {
+      if (!(vision.camera && vision.camera.running)) {
+        auto.status = '正在下探到观察姿态并启动摄像头…';
+        renderVision();
+        await api.visionCameraStart();
+        await waitVisionReady(vision);
+      }
+      await api.runRobotAction('auto_sort');
+      auto.status = '垃圾分拣模式已开启：机械臂会自动识别固定取件点并分拣。';
+      toast('已开启垃圾分拣模式');
+    }
+  } catch (error) {
+    auto.status = `${wasRunning ? '关闭' : '开启'}失败：${error.message}`;
+    toast(auto.status);
+  } finally {
+    auto.pending = false;
+    await refreshVision();
+    renderVision();
+  }
+}
+
+async function waitVisionReady(vision, attempts = 25) {
+  for (let i = 0; i < attempts; i += 1) {
+    await delay(400);
+    try {
+      const status = await api.visionStatus();
+      if (status && status.camera) vision.camera = status.camera;
+    } catch {
+      // 启动窗口内轮询失败属正常
+    }
+    if (vision.camera && vision.camera.running) return;
+  }
+  throw new Error('摄像头启动超时，请稍后重试');
 }
 
 async function loadVisionFrame() {
@@ -1688,26 +1766,9 @@ function bindVisionControls() {
     });
   }
 
-  const sortBtn = $('#visionSortBtn');
-  if (sortBtn) {
-    sortBtn.addEventListener('click', async () => {
-      const vision = state.vision;
-      const latest = vision.latest || {};
-      const detections = visionDetections(latest);
-      const detection = detections.length ? latest.detection : null;
-      if (!detection || vision.pending) return;
-      vision.pending = detection.class_id;
-      renderVision();
-      try {
-        const result = await api.visionSort(detection.class_id);
-        toast(`已下发分拣：${result.class_label || classLabel(detection.class_id)}`);
-      } catch (error) {
-        toast(`分拣失败：${error.message}`);
-      } finally {
-        vision.pending = '';
-        renderVision();
-      }
-    });
+  const autoBtn = $('#visionAutoSortBtn');
+  if (autoBtn) {
+    autoBtn.addEventListener('click', toggleAutoSort);
   }
 
   const stopBtn = $('#visionStopBtn');
@@ -1716,11 +1777,12 @@ function bindVisionControls() {
       stopBtn.disabled = true;
       try {
         await api.robotStop();
-        toast('停止指令已下发，机械臂将归位');
+        toast('停止指令已下发：机械臂将停止动作并归位');
       } catch (error) {
         toast(`停止失败：${error.message}`);
       } finally {
         stopBtn.disabled = false;
+        await refreshVision();
       }
     });
   }
