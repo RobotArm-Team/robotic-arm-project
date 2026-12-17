@@ -2154,17 +2154,6 @@ code {
   font-variant-numeric: tabular-nums;
 }
 
-.voice-hold {
-  touch-action: none;
-  user-select: none;
-}
-
-.voice-hold.active {
-  background: #e5f8ec;
-  border-color: #7bc99a;
-  color: #1f7a43;
-}
-
 @media (max-width: 720px) {
   .vision-kv {
     grid-template-columns: 1fr;
