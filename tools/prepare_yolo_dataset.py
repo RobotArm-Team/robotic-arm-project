@@ -69,9 +69,15 @@ def image_features(image: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     return thumbnail, phash
 
 
+def image_sort_key(path: Path) -> tuple[str, str]:
+    """Sort both legacy numeric names and new session-prefixed names."""
+
+    return (path.stem.casefold(), path.name.casefold())
+
+
 def load_records(source: Path) -> list[Record]:
     records = []
-    for image_path in sorted(source.glob("*.jpg"), key=lambda path: int(path.stem)):
+    for image_path in sorted(source.glob("*.jpg"), key=image_sort_key):
         json_path = image_path.with_suffix(".json")
         if not json_path.is_file():
             raise ValueError(f"missing LabelMe JSON: {json_path}")
@@ -81,8 +87,6 @@ def load_records(source: Path) -> list[Record]:
         if (data.get("imageWidth"), data.get("imageHeight")) != (width, height):
             raise ValueError(f"image size mismatch: {json_path}")
         shapes = tuple(data.get("shapes", ()))
-        if not shapes:
-            raise ValueError(f"reviewed image has no boxes: {json_path}")
         labels = tuple(shape["label"] for shape in shapes)
         unknown = sorted(set(labels) - set(CLASS_NAMES))
         if unknown:
@@ -228,7 +232,10 @@ def build_dataset(
             record = records[record_index]
             shutil.copy2(record.image_path, output / "images" / split / record.image_path.name)
             label_path = output / "labels" / split / f"{record.stem}.txt"
-            label_path.write_text("\n".join(yolo_lines(record)) + "\n", encoding="utf-8")
+            lines = yolo_lines(record)
+            label_path.write_text(
+                "\n".join(lines) + ("\n" if lines else ""), encoding="utf-8"
+            )
             summary[split]["images"] += 1
             summary[split]["boxes"].update(record.labels)
             rows.append(
@@ -255,7 +262,7 @@ def build_dataset(
     ) as handle:
         writer = csv.DictWriter(handle, fieldnames=rows[0].keys())
         writer.writeheader()
-        writer.writerows(sorted(rows, key=lambda row: int(Path(row["image"]).stem)))
+        writer.writerows(sorted(rows, key=lambda row: image_sort_key(Path(row["image"]))))
 
     serializable_summary = {
         "seed": seed,
