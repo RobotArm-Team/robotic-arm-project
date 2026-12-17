@@ -387,6 +387,83 @@ class ArmController:
         self._clamp(False)
         self._move(P_INSPECT, 1500)
 
+    # ---------- 语音演示动作（纯空中姿态，不接触桌面）----------
+    def act_nod(self):
+        """点头：肘部与腕部小幅上下摆动 3 次。"""
+        self._write6([90, 90, 80, 100, 90, 90], 300)
+        for _ in range(3):
+            self._write6([90, 90, 95, 70, 90, 90], 260)
+            self._write6([90, 90, 80, 100, 90, 90], 260)
+        self._write6(P_HOME, 600)
+
+    def act_shake_head(self):
+        """摇头：底座左右摆动 3 次。"""
+        self._write6([90, 90, 70, 110, 90, 90], 300)
+        for _ in range(3):
+            self._write6([76, 90, 70, 110, 90, 90], 260)
+            self._write6([104, 90, 70, 110, 90, 90], 260)
+        self._write6(P_HOME, 600)
+
+    def act_self_check(self):
+        """自检：依次活动底座、肩、肘、腕和夹爪。"""
+        self._write6(P_HOME, 600)
+        checks = [
+            ([75, 90, 90, 90, 90, 90], [105, 90, 90, 90, 90, 90]),
+            ([90, 80, 90, 90, 90, 90], [90, 100, 90, 90, 90, 90]),
+            ([90, 90, 70, 90, 90, 90], [90, 90, 110, 90, 90, 90]),
+            ([90, 90, 90, 70, 90, 90], [90, 90, 90, 110, 90, 90]),
+        ]
+        for low, high in checks:
+            self._write6(low, 300)
+            self._write6(high, 300)
+            self._write6(P_HOME, 300)
+        self.act_clamp_open()
+        self.act_clamp_close()
+        self.act_clamp_open()
+        self._write6(P_HOME, 600)
+
+    def act_clap(self):
+        """鼓掌：抬手后快速开合夹爪 4 次。"""
+        self._write6([90, 90, 70, 110, 90, 90], 500)
+        for _ in range(4):
+            self._clamp(True)
+            self._clamp(False)
+        self._write6(P_HOME, 600)
+
+    def act_scan(self):
+        """巡视：摄像头朝下，底座快速左右扫过桌面。"""
+        self._move(P_ANY_INSPECT, 450)
+        view = [60, P_ANY_INSPECT[1], P_ANY_INSPECT[2], P_ANY_INSPECT[3], P_ANY_INSPECT[4]]
+        for _ in range(2):
+            self._move(view, 400)
+            view[0] = 180 - view[0]
+        self._move(P_HOME, 500)
+
+    def act_bye(self):
+        """再见：底座向右转 90 度，再挥手 3 次。"""
+        self._write6([90, 90, 60, 120, 90, 90], 600)
+        self._write6([180, 90, 60, 120, 90, 90], 900)
+        for _ in range(3):
+            self._write6([180, 90, 40, 140, 90, 90], 400)
+            self._write6([180, 90, 140, 40, 90, 90], 400)
+        self._write6(P_HOME, 900)
+
+    def act_robot_dance(self):
+        """机械舞：短促、带停顿的机械式姿态。"""
+        poses = [
+            [90, 90, 50, 130, 90, 90],
+            [70, 70, 70, 110, 90, 90],
+            [110, 110, 110, 70, 90, 90],
+            [90, 90, 130, 50, 90, 90],
+            [75, 105, 75, 120, 90, 90],
+            [105, 75, 105, 60, 90, 90],
+        ]
+        for _ in range(2):
+            for pose in poses:
+                self._write6(pose, 180)
+                self._wait(0.12)
+        self._write6(P_HOME, 800)
+
     ACTIONS = {
         "home": ("归位", "act_home", 1),
         "dance": ("跳舞", "act_dance", 9),
@@ -399,6 +476,13 @@ class ArmController:
         "sort": ("垃圾分拣", "act_sort", 12),
         "auto_sort": ("自动分拣模式", "act_auto_sort", 0),
         "sort_any": ("任意位置分拣", "act_sort_any", 12),
+        "scan": ("巡视扫描", "act_scan", 4),
+        "robot_dance": ("机械舞", "act_robot_dance", 5),
+        "nod": ("点头", "act_nod", 2),
+        "shake_head": ("摇头", "act_shake_head", 2),
+        "self_check": ("自检", "act_self_check", 5),
+        "clap": ("鼓掌", "act_clap", 4),
+        "bye": ("转身挥手", "act_bye", 5),
     }
 
     # ---------- 调度 ----------
