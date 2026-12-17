@@ -48,6 +48,10 @@ public class VisionController {
     /** 识别侧回传一帧确认结果。 */
     @PostMapping("/detections")
     public ResponseEntity<Map<String, Object>> detections(@RequestBody Map<String, Object> body) {
+        if (!body.containsKey("class_id") && List.of().equals(body.get("detections"))) {
+            latest.set(null);
+            return ResponseEntity.accepted().body(Map.of("status", "CLEARED"));
+        }
         Object classId = body.get("class_id");
         if (classId == null || !CLASSES.contains(String.valueOf(classId))) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR",

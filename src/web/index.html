@@ -569,7 +569,7 @@
       <div class="panel note-panel">
         <h3>分拣说明</h3>
         <ul class="note-list">
-          <li>在本机运行 YOLO 识别：<code>python src/vision/realtime_detector.py --model models/block-baseline-v1-best.pt --frame-url http://192.168.137.100:5010/frame --callback-url http://localhost:8080/api/v1/vision/detections</code></li>
+          <li>在本机运行 YOLO 识别：<code>python src/vision/realtime_detector.py --model models/block-full-v3-map32-best.pt --frame-url http://192.168.137.100:5010/frame --callback-url http://localhost:8080/api/v1/vision/detections</code></li>
           <li>识别到目标后点「分拣该物体」，机械臂在桌面中央抓取并投放到对应类别的料筐。</li>
           <li>料筐角度配置在板子 <code>robot_agent.py</code> 的 <code>P_BINS</code>，首次使用需按现场位置标定。</li>
           <li>摄像头同一时刻只能被一个功能占用：开启本页摄像头会自动关闭手势识别。</li>
