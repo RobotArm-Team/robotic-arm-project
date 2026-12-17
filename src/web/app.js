@@ -1044,6 +1044,47 @@ function visionDetections(latest) {
   return detection.class_id ? [detection] : [];
 }
 
+// Keep display history separate from the raw results used by the robot.
+function stabilizeVision(vision, latest, now) {
+  if (!vision.camera?.running || latest?.stale) {
+    vision.tracks = [];
+    return latest;
+  }
+  const remaining = (vision.tracks || []).filter(t => now - t.seen < 1100);
+  const tracks = [];
+  for (const item of visionDetections(latest)) {
+    if (!Array.isArray(item.bbox_px)) continue;
+    const [x, y, w, h] = item.bbox_px;
+    let best = -1, score = 0.2;
+    remaining.forEach(({ item: old }, i) => {
+      const [a, b, c, d] = old.bbox_px;
+      const overlap = Math.max(0, Math.min(x+w, a+c) - Math.max(x,a))
+        * Math.max(0, Math.min(y+h, b+d) - Math.max(y,b));
+      const iou = overlap / (w*h + c*d - overlap);
+      if (iou > score) { best = i; score = iou; }
+    });
+    const previous = best < 0 ? null : remaining.splice(best, 1)[0];
+    if (previous && previous.item.class_id === item.class_id) {
+      // Reject one abrupt resize, but follow sustained changes.
+      if (score < 0.55 && !previous.pending) {
+        tracks.push({ ...previous, pending: true });
+        continue;
+      }
+      const bbox = item.bbox_px.map((v, i) =>
+        Math.round(v * 0.45 + previous.item.bbox_px[i] * 0.55));
+      tracks.push({ seen: now, item: { ...item, bbox_px: bbox,
+        center_px: [Math.round(bbox[0]+bbox[2]/2), Math.round(bbox[1]+bbox[3]/2)] } });
+    } else {
+      tracks.push({ seen: now, item });
+    }
+  }
+  vision.tracks = tracks.concat(remaining);
+  const detections = vision.tracks.map(t => t.item);
+  if (!detections.length) return latest;
+  return { ...latest, detection: { ...detections[0], detections,
+    model: latest?.detection?.model || vision.latest?.detection?.model } };
+}
+
 function drawVisionDetections(detections) {
   const image = $('#visionPreview');
   const canvas = $('#visionOverlay');
@@ -1117,6 +1158,13 @@ function renderVision() {
   const rawDetection = latest.detection || null;
   const detections = visionDetections(latest);
   const detection = detections.length ? rawDetection : null;
+
+  const modelEl = $('#visionModel');
+  if (modelEl) {
+    modelEl.textContent = rawDetection && rawDetection.model
+      ? `模型 ${rawDetection.model}`
+      : '模型 —';
+  }
 
   const countEl = $('#visionCount');
   if (countEl) {
@@ -1213,7 +1261,9 @@ async function refreshVision() {
     ]);
     if (data) {
       vision.camera = data.camera || null;
-      vision.latest = data.latest || null;
+      vision.latest = stabilizeVision(vision, data.latest, performance.now());
+      const detector = $('#visionDetector');
+      if (detector) detector.textContent = data.detector ? '物品识别 v3 · ' + data.detector : '';
       vision.stale = Boolean(data.latest && data.latest.stale);
     }
     if (robot) {
@@ -1321,6 +1371,8 @@ async function loadVisionFrame() {
 }
 
 function clearVisionFrame() {
+  state.vision.tracks = [];
+  state.vision.latest = null;
   const vision = state.vision;
   if (vision.frameUrl) {
     URL.revokeObjectURL(vision.frameUrl);
@@ -1755,7 +1807,7 @@ function bindVisionControls() {
           toast('已关闭摄像头');
         } else {
           await api.visionCameraStart();
-          toast('机械臂已下探到观察姿态，请在本机启动 YOLO 识别');
+          toast('机械臂已下探到观察姿态，正在启动物品识别');
         }
       } catch (error) {
         toast(`操作失败：${error.message}`);

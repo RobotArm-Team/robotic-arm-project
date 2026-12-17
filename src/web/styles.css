@@ -1893,6 +1893,17 @@ code {
 }
 
 /* ---------- 垃圾分拣 ---------- */
+.vision-subhead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 4px 0 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: #5b6b8c;
+}
+
 .vision-result {
   display: flex;
   flex-direction: column;

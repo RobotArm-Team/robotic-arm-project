@@ -10,6 +10,7 @@ enabled by default.
 from __future__ import annotations
 
 import argparse
+import os
 import json
 import time
 from datetime import datetime, timezone
@@ -27,10 +28,15 @@ try:
 except ImportError:  # Supports direct execution from src/vision.
     from detection_gate import DetectionCandidate, SpatialGate, box_iou
 
+# 默认使用v3 四类物品识别模型；换模型时用 --model 指定即可。
+DEFAULT_MODEL = Path(__file__).resolve().parents[2] / "models" / "block-full-v3-map32-best.pt"
+
 
 def fetch_frame(url: str, timeout_s: float) -> np.ndarray:
     with urlopen(url, timeout=timeout_s) as response:  # nosec B310 - user supplied local endpoint
         payload = response.read()
+    if not payload:
+        raise RuntimeError("waiting for camera frame")
     frame = cv2.imdecode(np.frombuffer(payload, dtype=np.uint8), cv2.IMREAD_COLOR)
     if frame is None:
         raise RuntimeError("frame endpoint did not return a decodable image")
@@ -124,7 +130,8 @@ def draw_preview(frame: np.ndarray, candidates: List[DetectionCandidate]) -> np.
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Real-time four-class block detector")
-    parser.add_argument("--model", type=Path, required=True, help="local YOLO .pt weight path")
+    parser.add_argument("--model", type=Path, default=DEFAULT_MODEL,
+                        help="local YOLO .pt weight path (default: v3 four-class model)")
     parser.add_argument("--frame-url", required=True, help="200DK GET /frame URL")
     parser.add_argument("--callback-url", help="optional team-agreed backend URL for DetectionResult JSON")
     parser.add_argument("--min-confidence", type=float, default=0.65)
@@ -156,7 +163,7 @@ def main() -> int:
     gate = SpatialGate(args.confirm_frames, args.confirm_min, args.min_confidence, args.roi)
     dashboard = bool(args.callback_url and args.callback_url.rstrip("/").endswith("/vision/detections"))
     absent = {}
-    sent_visible = False
+    last_report = 0.0
     last_frame = None
     processed = 0
     print("Detector started. It only emits stable DetectionResult JSON; it never commands the arm.")
@@ -186,7 +193,7 @@ def main() -> int:
             if dashboard:
                 # One snapshot per frame. Only the dashboard accepts clear messages.
                 payloads = [dict(items[0], detections=items)] if items else (
-                    [{"detections": []}] if sent_visible else [])
+                    [{"detections": []}] if now - last_report >= 1 else [])
             else:
                 payloads = []
                 for item in items:
@@ -194,11 +201,14 @@ def main() -> int:
                         payloads.append(item)
                         absent[item["class_id"]] = 0
             for payload in payloads:
+                payload.setdefault("model", args.model.stem)
+                if dashboard and os.getenv("VISION_SESSION"):
+                    payload["session"] = os.environ["VISION_SESSION"]
                 print(json.dumps(payload, ensure_ascii=False), flush=True)
                 if args.callback_url:
                     try:
                         post_json(args.callback_url, payload, args.timeout_s)
-                        sent_visible = bool(items)
+                        last_report = 0.0 if items else now
                     except (RuntimeError, URLError, TimeoutError) as exc:
                         print(json.dumps({"callback_error": str(exc)}, ensure_ascii=False), flush=True)
             if args.preview:
