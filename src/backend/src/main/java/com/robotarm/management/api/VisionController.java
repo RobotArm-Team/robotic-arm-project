@@ -2,6 +2,11 @@ package com.robotarm.management.api;
 
 import com.robotarm.management.service.RobotAgentClient;
 import java.time.Instant;
+import jakarta.annotation.PreDestroy;
+import jakarta.servlet.http.HttpServletRequest;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.io.IOException;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -45,9 +50,73 @@ public class VisionController {
         this.client = client;
     }
 
+    private Process detector;
+    private String detectorSession;
+    private long startedAt;
+    private String launchError;
+
+    private synchronized String detectorStatus(boolean running, int port) {
+        if (!running) {
+            stopDetector();
+            return "已停止";
+        }
+        long now = System.currentTimeMillis();
+        if (detector == null || !detector.isAlive()) {
+            if (now - startedAt < 15000) {
+                return launchError != null ? launchError : "识别进程退出，请检查后端日志";
+            }
+            startedAt = now;
+            launchError = null;
+            Path root = Path.of("").toAbsolutePath();
+            while (root != null && !Files.isRegularFile(root.resolve("src/vision/realtime_detector.py"))) {
+                root = root.getParent();
+            }
+            if (root == null) {
+                return launchError = "找不到识别脚本，请从项目目录启动后端";
+            }
+            String base = "http://127.0.0.1:" + port + "/api/v1/vision/";
+            try {
+                ProcessBuilder builder = new ProcessBuilder(System.getenv().getOrDefault("VISION_PYTHON", "python"),
+                        "-u", "src/vision/realtime_detector.py", "--frame-url", base + "frame",
+                        "--callback-url", base + "detections", "--min-confidence", "0.35",
+                        "--confirm-frames", "3", "--confirm-min", "2", "--roi", "0", "0", "1", "1")
+                        .directory(root.toFile()).inheritIO();
+                detectorSession = java.util.UUID.randomUUID().toString();
+                builder.environment().put("VISION_SESSION", detectorSession);
+                detector = builder.start();
+            } catch (IOException e) {
+                return launchError = "无法启动 Python，请检查 VISION_PYTHON";
+            }
+        }
+        if (latestAt.get() >= startedAt && now - latestAt.get() <= STALE_MS) return "识别中";
+        return now - startedAt < 15000 ? "加载中，等待首帧" : "未收到结果，请检查画面和后端日志";
+    }
+
+    @PreDestroy
+    private synchronized void stopDetector() {
+        if (detector != null) {
+            detector.destroy();
+            detector = null;
+            latest.set(null);
+        }
+        startedAt = 0;
+    }
+
     /** 识别侧回传一帧确认结果。 */
     @PostMapping("/detections")
-    public ResponseEntity<Map<String, Object>> detections(@RequestBody Map<String, Object> body) {
+    public synchronized ResponseEntity<Map<String, Object>> detections(@RequestBody Map<String, Object> body) {
+        // Ignore late frames from previous runs and concurrent standalone detectors.
+        if (detector != null && detector.isAlive()
+                ? !detectorSession.equals(body.get("session"))
+                : body.containsKey("session")) {
+            return ResponseEntity.accepted().body(Map.of("status", "IGNORED"));
+        }
+        body.remove("session");
+        if (!body.containsKey("class_id") && List.of().equals(body.get("detections"))) {
+            latest.set(null);
+            latestAt.set(System.currentTimeMillis());
+            return ResponseEntity.accepted().body(Map.of("status", "CLEARED"));
+        }
         Object classId = body.get("class_id");
         if (classId == null || !CLASSES.contains(String.valueOf(classId))) {
             throw new ApiException(HttpStatus.BAD_REQUEST, "VALIDATION_ERROR",
@@ -73,9 +142,11 @@ public class VisionController {
     }
 
     @GetMapping("/status")
-    public Map<String, Object> status() {
+    public Map<String, Object> status(HttpServletRequest request) {
         Map<String, Object> result = new LinkedHashMap<>();
-        result.put("camera", client.visionStatus());
+        Map<String, Object> camera = client.visionStatus();
+        result.put("camera", camera);
+        result.put("detector", detectorStatus(Boolean.TRUE.equals(camera.get("running")), request.getLocalPort()));
         result.put("latest", latest());
         result.put("classes", classes());
         return result;
@@ -98,7 +169,9 @@ public class VisionController {
 
     @PostMapping("/camera/stop")
     public ResponseEntity<Map<String, Object>> cameraStop() {
-        return ResponseEntity.status(HttpStatus.ACCEPTED).body(client.visionStop());
+        Map<String, Object> stopped = client.visionStop();
+        stopDetector();
+        return ResponseEntity.status(HttpStatus.ACCEPTED).body(stopped);
     }
 
     /** 摄像头最新一帧；暂无画面返回 204。 */

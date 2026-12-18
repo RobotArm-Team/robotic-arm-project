@@ -10,6 +10,7 @@ enabled by default.
 from __future__ import annotations
 
 import argparse
+import os
 import json
 import time
 from datetime import datetime, timezone
@@ -23,34 +24,23 @@ import numpy as np
 from ultralytics import YOLO
 
 try:
-    from vision.detection_gate import DetectionCandidate, DetectionGate
+    from vision.detection_gate import DetectionCandidate, SpatialGate, box_iou
 except ImportError:  # Supports direct execution from src/vision.
-    from detection_gate import DetectionCandidate, DetectionGate
+    from detection_gate import DetectionCandidate, SpatialGate, box_iou
+
+# 默认使用v3 四类物品识别模型；换模型时用 --model 指定即可。
+DEFAULT_MODEL = Path(__file__).resolve().parents[2] / "models" / "block-full-v3-map32-best.pt"
 
 
 def fetch_frame(url: str, timeout_s: float) -> np.ndarray:
     with urlopen(url, timeout=timeout_s) as response:  # nosec B310 - user supplied local endpoint
         payload = response.read()
+    if not payload:
+        raise RuntimeError("waiting for camera frame")
     frame = cv2.imdecode(np.frombuffer(payload, dtype=np.uint8), cv2.IMREAD_COLOR)
     if frame is None:
         raise RuntimeError("frame endpoint did not return a decodable image")
     return frame
-
-
-def box_iou(first: DetectionCandidate, second: DetectionCandidate) -> float:
-    """Return IoU for two xyxy boxes without requiring another ML package."""
-
-    ax1, ay1, ax2, ay2 = first.bbox_xyxy
-    bx1, by1, bx2, by2 = second.bbox_xyxy
-    intersection_left, intersection_top = max(ax1, bx1), max(ay1, by1)
-    intersection_right, intersection_bottom = min(ax2, bx2), min(ay2, by2)
-    intersection = max(0.0, intersection_right - intersection_left) * max(
-        0.0, intersection_bottom - intersection_top
-    )
-    first_area = max(0.0, ax2 - ax1) * max(0.0, ay2 - ay1)
-    second_area = max(0.0, bx2 - bx1) * max(0.0, by2 - by1)
-    union = first_area + second_area - intersection
-    return 0.0 if union <= 0 else intersection / union
 
 
 def frame_candidates(result: Any, duplicate_iou: float) -> List[DetectionCandidate]:
@@ -140,23 +130,26 @@ def draw_preview(frame: np.ndarray, candidates: List[DetectionCandidate]) -> np.
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description="Real-time four-class block detector")
-    parser.add_argument("--model", type=Path, required=True, help="local YOLO .pt weight path")
+    parser.add_argument("--model", type=Path, default=DEFAULT_MODEL,
+                        help="local YOLO .pt weight path (default: v3 four-class model)")
     parser.add_argument("--frame-url", required=True, help="200DK GET /frame URL")
     parser.add_argument("--callback-url", help="optional team-agreed backend URL for DetectionResult JSON")
-    parser.add_argument("--min-confidence", type=float, default=0.50)
+    parser.add_argument("--min-confidence", type=float, default=0.65)
     parser.add_argument(
         "--duplicate-iou",
         type=float,
         default=0.45,
         help="suppress same-class overlapping boxes at or above this IoU",
     )
-    parser.add_argument("--confirm-frames", type=int, default=5)
-    parser.add_argument("--confirm-min", type=int, default=4)
+    parser.add_argument("--confirm-frames", type=int, default=7)
+    parser.add_argument("--confirm-min", type=int, default=5)
     parser.add_argument("--absence-frames", type=int, default=3)
     parser.add_argument("--poll-interval-ms", type=int, default=100)
     parser.add_argument("--timeout-s", type=float, default=3.0)
     parser.add_argument("--preview", action="store_true", help="show annotated local preview; press Q to exit")
     parser.add_argument("--max-frames", type=int, default=0, help="0 means run until Q/Ctrl+C")
+    parser.add_argument("--roi", nargs=4, type=float, default=(0, .12, 1, 1),
+                        help="normalized center bounds: left top right bottom")
     return parser.parse_args()
 
 
@@ -167,16 +160,11 @@ def main() -> int:
     if not args.model.is_file():
         raise SystemExit("model weight does not exist: %s" % args.model)
     model = YOLO(str(args.model))
-    class_names = sorted(str(value) for value in model.names.values())
-    gates = {
-        class_id: DetectionGate(
-            confirm_frames=args.confirm_frames,
-            confirm_min=args.confirm_min,
-            min_confidence=args.min_confidence,
-            absence_frames=args.absence_frames,
-        )
-        for class_id in class_names
-    }
+    gate = SpatialGate(args.confirm_frames, args.confirm_min, args.min_confidence, args.roi)
+    dashboard = bool(args.callback_url and args.callback_url.rstrip("/").endswith("/vision/detections"))
+    absent = {}
+    last_report = 0.0
+    last_frame = None
     processed = 0
     print("Detector started. It only emits stable DetectionResult JSON; it never commands the arm.")
     try:
@@ -184,33 +172,47 @@ def main() -> int:
             started = time.perf_counter()
             try:
                 frame = fetch_frame(args.frame_url, args.timeout_s)
-                result = model.predict(source=frame, imgsz=640, conf=args.min_confidence, verbose=False)[0]
+                result = model.predict(source=frame, imgsz=640, device="cpu", conf=args.min_confidence, verbose=False)[0]
                 candidates = frame_candidates(result, args.duplicate_iou)
             except (RuntimeError, URLError, TimeoutError, cv2.error) as exc:
                 print(json.dumps({"vision_error": str(exc)}, ensure_ascii=False), flush=True)
                 time.sleep(args.poll_interval_ms / 1000.0)
                 continue
             elapsed_ms = (time.perf_counter() - started) * 1000.0
-            # The course scenario has one block per colour/class.  Each class
-            # owns an independent confirmation gate, so all four classes can
-            # be emitted from the same stable frame window.
-            best_by_class = {}
-            for candidate in candidates:
-                if candidate.class_id not in best_by_class:
-                    best_by_class[candidate.class_id] = candidate
-            for class_id, gate in gates.items():
-                confirmed = gate.update(best_by_class.get(class_id))
-                if confirmed is None:
-                    continue
-                payload = detection_result(confirmed, frame.shape[:2], elapsed_ms)
+            now = time.monotonic()
+            if last_frame is not None and now - last_frame > 2:
+                gate.history.clear()
+            last_frame = now
+            stable = gate.update(candidates, frame.shape[:2])
+            items = [detection_result(c, frame.shape[:2], elapsed_ms) for c in stable]
+            visible = {c.class_id for c in gate.history[-1]} | {c.class_id for c in stable}
+            for label in list(absent):
+                absent[label] = 0 if label in visible else absent[label] + 1
+                if absent[label] >= args.absence_frames:
+                    del absent[label]
+            if dashboard:
+                # One snapshot per frame. Only the dashboard accepts clear messages.
+                payloads = [dict(items[0], detections=items)] if items else (
+                    [{"detections": []}] if now - last_report >= 1 else [])
+            else:
+                payloads = []
+                for item in items:
+                    if item["class_id"] not in absent:
+                        payloads.append(item)
+                        absent[item["class_id"]] = 0
+            for payload in payloads:
+                payload.setdefault("model", args.model.stem)
+                if dashboard and os.getenv("VISION_SESSION"):
+                    payload["session"] = os.environ["VISION_SESSION"]
                 print(json.dumps(payload, ensure_ascii=False), flush=True)
                 if args.callback_url:
                     try:
                         post_json(args.callback_url, payload, args.timeout_s)
+                        last_report = 0.0 if items else now
                     except (RuntimeError, URLError, TimeoutError) as exc:
-                        print(json.dumps({"callback_error": str(exc), "payload": payload}, ensure_ascii=False), flush=True)
+                        print(json.dumps({"callback_error": str(exc)}, ensure_ascii=False), flush=True)
             if args.preview:
-                cv2.imshow("Block detection (Q to quit)", draw_preview(frame, candidates))
+                cv2.imshow("Block detection (Q to quit)", draw_preview(frame, stable))
                 if cv2.waitKey(1) & 0xFF in (ord("q"), ord("Q")):
                     break
             processed += 1

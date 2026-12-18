@@ -7,6 +7,7 @@ arm; it only decides when a visual observation is stable enough to publish.
 
 from __future__ import annotations
 
+from statistics import median
 from collections import Counter, deque
 from dataclasses import dataclass, replace
 from typing import Deque, Optional, Tuple
@@ -75,3 +76,59 @@ class DetectionGate:
         average_confidence = sum(item.confidence for item in matching) / len(matching)
         self._published_class = class_id
         return replace(best, confidence=average_confidence)
+
+
+def box_iou(first: DetectionCandidate, second: DetectionCandidate) -> float:
+    """Return IoU for two xyxy boxes without requiring another ML package."""
+
+    ax1, ay1, ax2, ay2 = first.bbox_xyxy
+    bx1, by1, bx2, by2 = second.bbox_xyxy
+    intersection_left, intersection_top = max(ax1, bx1), max(ay1, by1)
+    intersection_right, intersection_bottom = min(ax2, bx2), min(ay2, by2)
+    intersection = max(0.0, intersection_right - intersection_left) * max(
+        0.0, intersection_bottom - intersection_top
+    )
+    first_area = max(0.0, ax2 - ax1) * max(0.0, ay2 - ay1)
+    second_area = max(0.0, bx2 - bx1) * max(0.0, by2 - by1)
+    union = first_area + second_area - intersection
+    return 0.0 if union <= 0 else intersection / union
+
+
+class SpatialGate:
+    """Match each physical location once per frame, including across class changes."""
+
+    def __init__(self, window=7, votes=5, confidence=.65, roi=(0, .12, 1, 1)):
+        if not window >= votes > window // 2 or not 0 <= confidence <= 1:
+            raise ValueError("Require a strict majority and confidence in [0,1]")
+        x, y, r, b = roi
+        if not (0 <= x < r <= 1 and 0 <= y < b <= 1):
+            raise ValueError("Invalid normalized ROI")
+        self.history = deque(maxlen=window)
+        self.votes, self.confidence, self.roi = votes, confidence, roi
+
+    def update(self, candidates, shape):
+        h, w = shape
+        x, y, r, b = self.roi
+        current = []
+        for item in sorted(candidates, key=lambda c: -c.confidence):
+            l, t, right, bottom = item.bbox_xyxy
+            if not (item.confidence >= self.confidence and l < right and t < bottom
+                    and x*w <= (l+right)/2 <= r*w and y*h <= (t+bottom)/2 <= b*h):
+                continue
+            if all(box_iou(item, other) < .5 for other in current):
+                current.append(item)
+        self.history.append(current)
+        stable = []
+        for item in current:
+            matches = []
+            for frame in self.history:
+                nearest = max(frame, key=lambda c: box_iou(item, c), default=None)
+                if nearest and box_iou(item, nearest) >= .5:
+                    matches.append(nearest)
+            label, count = Counter(c.class_id for c in matches).most_common(1)[0]
+            if count >= self.votes:
+                winners = [c for c in matches if c.class_id == label]
+                stable.append(DetectionCandidate(label, median(c.confidence for c in winners),
+                              tuple(map(median, zip(*(c.bbox_xyxy for c in winners))))))
+        return sorted(stable, key=lambda c: ((c.bbox_xyxy[0]+c.bbox_xyxy[2]-w)/w)**2
+                      + ((c.bbox_xyxy[1]+c.bbox_xyxy[3]-h)/h)**2)

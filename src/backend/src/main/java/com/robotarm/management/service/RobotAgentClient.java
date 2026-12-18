@@ -114,6 +114,21 @@ public class RobotAgentClient {
         return send("POST", "/gesture/control/stop");
     }
 
+    // ---------- 语音指令联动机械臂动作 ----------
+
+    public Map<String, Object> voiceControlStatus() {
+        return send("GET", "/voice/control/status");
+    }
+
+    /** 开启语音联动：板子轮询 5020 的识别结果并执行对应动作。 */
+    public Map<String, Object> voiceControlStart() {
+        return send("POST", "/voice/control/start");
+    }
+
+    public Map<String, Object> voiceControlStop() {
+        return send("POST", "/voice/control/stop");
+    }
+
     /** 最新一帧 JPEG；还没有画面时返回 null。 */
     public byte[] gestureFrame() {
         HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + "/gesture/frame"))

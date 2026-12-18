@@ -1893,6 +1893,17 @@ code {
 }
 
 /* ---------- 垃圾分拣 ---------- */
+.vision-subhead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 4px 0 0;
+  font-size: 13px;
+  font-weight: 700;
+  color: #5b6b8c;
+}
+
 .vision-result {
   display: flex;
   flex-direction: column;
@@ -2141,17 +2152,6 @@ code {
   color: var(--muted);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
-}
-
-.voice-hold {
-  touch-action: none;
-  user-select: none;
-}
-
-.voice-hold.active {
-  background: #e5f8ec;
-  border-color: #7bc99a;
-  color: #1f7a43;
 }
 
 @media (max-width: 720px) {

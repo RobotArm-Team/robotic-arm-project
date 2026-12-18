@@ -24,7 +24,7 @@ const VIEW_META = {
   exceptions: { title: '异常日志', subtitle: '坐标越界、安全拦截与任务失败的可观测记录' },
   robot: { title: '机械臂控制', subtitle: '后端转发到板子 robot_agent，点击按钮即执行真实动作' },
   vision: { title: '垃圾分拣', subtitle: '摄像头识别四类垃圾，确认后由机械臂抓取投放到对应料筐' },
-  voice: { title: '语音识别', subtitle: '机械臂 USB 麦克风离线识别，任意话语实时显示，命令词高亮' },
+  voice: { title: '语音识别', subtitle: '机械臂 USB 麦克风持续识别，语音控制可单独开关' },
   gesture: { title: '手势识别', subtitle: '板子摄像头实时识别，画面与手势类别经后端透传' },
   tasks: { title: '任务受理', subtitle: '提交分拣任务、查询结果与软件安全停止' },
 };
@@ -166,8 +166,7 @@ const state = {
     polling: false,
     actionPending: false,
     timer: null,
-    holding: false,
-    muteTimer: null,
+    control: null,
   },
 };
 
@@ -311,7 +310,9 @@ const api = {
   voiceStatus: () => api.voiceRequest('/status'),
   voiceStart: () => api.voiceRequest('/start', { method: 'POST' }),
   voiceStop: () => api.voiceRequest('/stop', { method: 'POST' }),
-  voiceMute: () => api.voiceRequest('/mute', { method: 'POST' }),
+  voiceControlStatus: () => api.request('/voice/control/status'),
+  voiceControlStart: () => api.request('/voice/control/start', { method: 'POST' }),
+  voiceControlStop: () => api.request('/voice/control/stop', { method: 'POST' }),
   voiceUnmute: () => api.voiceRequest('/unmute', { method: 'POST' }),
 };
 
@@ -1044,6 +1045,47 @@ function visionDetections(latest) {
   return detection.class_id ? [detection] : [];
 }
 
+// Keep display history separate from the raw results used by the robot.
+function stabilizeVision(vision, latest, now) {
+  if (!vision.camera?.running || latest?.stale) {
+    vision.tracks = [];
+    return latest;
+  }
+  const remaining = (vision.tracks || []).filter(t => now - t.seen < 1100);
+  const tracks = [];
+  for (const item of visionDetections(latest)) {
+    if (!Array.isArray(item.bbox_px)) continue;
+    const [x, y, w, h] = item.bbox_px;
+    let best = -1, score = 0.2;
+    remaining.forEach(({ item: old }, i) => {
+      const [a, b, c, d] = old.bbox_px;
+      const overlap = Math.max(0, Math.min(x+w, a+c) - Math.max(x,a))
+        * Math.max(0, Math.min(y+h, b+d) - Math.max(y,b));
+      const iou = overlap / (w*h + c*d - overlap);
+      if (iou > score) { best = i; score = iou; }
+    });
+    const previous = best < 0 ? null : remaining.splice(best, 1)[0];
+    if (previous && previous.item.class_id === item.class_id) {
+      // Reject one abrupt resize, but follow sustained changes.
+      if (score < 0.55 && !previous.pending) {
+        tracks.push({ ...previous, pending: true });
+        continue;
+      }
+      const bbox = item.bbox_px.map((v, i) =>
+        Math.round(v * 0.45 + previous.item.bbox_px[i] * 0.55));
+      tracks.push({ seen: now, item: { ...item, bbox_px: bbox,
+        center_px: [Math.round(bbox[0]+bbox[2]/2), Math.round(bbox[1]+bbox[3]/2)] } });
+    } else {
+      tracks.push({ seen: now, item });
+    }
+  }
+  vision.tracks = tracks.concat(remaining);
+  const detections = vision.tracks.map(t => t.item);
+  if (!detections.length) return latest;
+  return { ...latest, detection: { ...detections[0], detections,
+    model: latest?.detection?.model || vision.latest?.detection?.model } };
+}
+
 function drawVisionDetections(detections) {
   const image = $('#visionPreview');
   const canvas = $('#visionOverlay');
@@ -1117,6 +1159,13 @@ function renderVision() {
   const rawDetection = latest.detection || null;
   const detections = visionDetections(latest);
   const detection = detections.length ? rawDetection : null;
+
+  const modelEl = $('#visionModel');
+  if (modelEl) {
+    modelEl.textContent = rawDetection && rawDetection.model
+      ? `模型 ${rawDetection.model}`
+      : '模型 —';
+  }
 
   const countEl = $('#visionCount');
   if (countEl) {
@@ -1213,7 +1262,9 @@ async function refreshVision() {
     ]);
     if (data) {
       vision.camera = data.camera || null;
-      vision.latest = data.latest || null;
+      vision.latest = stabilizeVision(vision, data.latest, performance.now());
+      const detector = $('#visionDetector');
+      if (detector) detector.textContent = data.detector ? '物品识别 v3 · ' + data.detector : '';
       vision.stale = Boolean(data.latest && data.latest.stale);
     }
     if (robot) {
@@ -1321,6 +1372,8 @@ async function loadVisionFrame() {
 }
 
 function clearVisionFrame() {
+  state.vision.tracks = [];
+  state.vision.latest = null;
   const vision = state.vision;
   if (vision.frameUrl) {
     URL.revokeObjectURL(vision.frameUrl);
@@ -1518,19 +1571,20 @@ function bindDatasetCaptureControls() {
 /* ------------------------------ 语音识别 ------------------------------ */
 async function refreshVoice() {
   const voice = state.voice;
-  if (voice.polling) return;
+  if (voice.polling || voice.actionPending) return;
   voice.polling = true;
-  try {
-    const data = await api.voiceStatus();
-    voice.status = data;
-    voice.message = '';
-  } catch (error) {
-    voice.status = null;
-    voice.message = error.message || '语音服务未连接';
-  } finally {
-    voice.polling = false;
-  }
+  const revision = voice.revision;
+  const [mic, control] = await Promise.allSettled([api.voiceStatus(), api.voiceControlStatus()]);
+  voice.polling = false;
+  if (revision !== voice.revision) return;
+  voice.status = mic.value || null;
+  voice.control = control.value || null;
   renderVoice();
+}
+
+function voiceActionLabel(voice, item) {
+  const text = (item?.text || '').replace(/[，。！？、\s]/g, '');
+  return voice.control?.mapping?.find(m => m.keywords.includes(text))?.label || item?.command || '';
 }
 
 function voiceStateName(data) {
@@ -1554,7 +1608,7 @@ function renderVoice() {
         : 'badge-gesture-stopped';
     badge.className = `badge ${tone}`;
     badge.textContent = stateName === 'listening'
-      ? muted ? '待说话' : '正在听'
+      ? muted ? '已静音' : '正在听'
       : stateName === 'starting'
         ? '正在启动'
         : stateName === 'error'
@@ -1570,12 +1624,20 @@ function renderVoice() {
       : running ? '关闭语音识别' : '开启语音识别';
   }
 
-  const hold = $('#voiceHold');
-  if (hold) {
-    const canHold = Boolean(data && stateName === 'listening');
-    hold.disabled = !canHold;
-    hold.textContent = voice.holding ? '正在听…' : '按住说话';
-    hold.classList.toggle('active', Boolean(voice.holding));
+  const control = $('#voiceControlToggle');
+  const enabled = Boolean(voice.control?.enabled);
+  if (control) {
+    control.disabled = voice.actionPending || (!enabled && (!voice.control || stateName !== 'listening'));
+    control.textContent = enabled ? '关闭语音控制' : '开启语音控制';
+    control.className = enabled ? 'btn danger' : 'btn';
+    control.setAttribute('aria-pressed', String(enabled));
+  }
+  const action = $('#voiceAction');
+  if (action) {
+    const last = voice.control?.last;
+    action.textContent = !voice.control ? '无法确认控制状态，请检查 Java 后端和板子连接。'
+      : (enabled ? '语音控制已开启，离开页面后仍有效。' : '语音控制已关闭。')
+        + (last ? ' 上次反馈 ' + formatClock(last.time) + ' · ' + last.detail : '');
   }
 
   const latest = data && data.latest ? data.latest : null;
@@ -1589,7 +1651,7 @@ function renderVoice() {
     else if (stateName === 'starting') message = '正在加载语音模型（约 6 秒）…';
     else if (stateName === 'listening') {
       message = muted
-        ? '已开启语音识别。按住「按住说话」并对着机械臂的 USB 麦克风说话。'
+        ? '麦克风已静音，请重新开启识别。'
         : '正在听，请说话…';
     }
     else if (stateName === 'error') message = '识别异常，请查看下方错误信息。';
@@ -1599,19 +1661,9 @@ function renderVoice() {
 
   const commandEl = $('#voiceCommand');
   if (commandEl) {
-    if (latest && latest.matched && latest.voice_code) {
-      commandEl.className = 'voice-command matched';
-      commandEl.textContent = `命中：${latest.command || `code ${latest.voice_code}`}（code ${latest.voice_code}）`;
-    } else if (latest && latest.matched) {
-      commandEl.className = 'voice-command matched';
-      commandEl.textContent = '命中命令，解析中…';
-    } else if (latest && latest.text) {
-      commandEl.className = 'voice-command';
-      commandEl.textContent = '未命中命令（只显示，不触发动作）';
-    } else {
-      commandEl.className = 'voice-command';
-      commandEl.textContent = '—';
-    }
+    const label = voiceActionLabel(voice, latest);
+    commandEl.className = label ? 'voice-command matched' : 'voice-command';
+    commandEl.textContent = label || (latest?.text ? '语音记录' : '—');
   }
 
   const confidenceEl = $('#voiceConfidence');
@@ -1634,9 +1686,8 @@ function renderVoice() {
     historyEl.innerHTML = history.length
       ? history.map(item => {
         const time = item.timestamp ? formatClock(item.timestamp) : '';
-        const label = item.matched && item.voice_code
-          ? `<span class="voice-hit">命中 ${escapeHtml(item.command || '')} (${item.voice_code})</span>`
-          : '<span class="voice-miss">未命中</span>';
+        const name = voiceActionLabel(voice, item);
+        const label = name ? `<span class="voice-hit">${escapeHtml(name)}</span>` : '';
         return `<li><span class="voice-history-text">${escapeHtml(item.text || '')}</span>`
           + `${label}<span class="voice-history-time">${time}</span></li>`;
       }).join('')
@@ -1663,80 +1714,40 @@ function stopVoicePolling() {
 }
 
 function bindVoiceControls() {
-  const toggle = $('#voiceToggle');
-  if (!toggle) return;
-  toggle.addEventListener('click', async () => {
+  async function changeVoice(controlOnly) {
     const voice = state.voice;
     if (voice.actionPending) return;
-    const data = voice.status;
-    const stateName = voiceStateName(data);
-    const running = Boolean(data && (data.running || stateName === 'starting' || stateName === 'listening'));
-    if (voice.muteTimer) {
-      clearTimeout(voice.muteTimer);
-      voice.muteTimer = null;
-    }
-    voice.holding = false;
+    voice.revision = (voice.revision || 0) + 1;
     voice.actionPending = true;
     voice.message = '';
     renderVoice();
     try {
-      if (running) await api.voiceStop();
-      else await api.voiceStart();
+      const stateName = voiceStateName(voice.status);
+      if (controlOnly) {
+        if (voice.control?.enabled) await api.voiceControlStop();
+        else if (stateName === 'listening' && voice.control) {
+          await api.voiceControlStart();
+        }
+      } else if (voice.status?.running || ['starting', 'listening'].includes(stateName)) {
+        try {
+          if (voice.control?.enabled !== false) await api.voiceControlStop();
+        } finally {
+          await api.voiceStop();
+        }
+      } else {
+        if (voice.control?.enabled) await api.voiceControlStop();
+        await api.voiceStart();
+        await api.voiceUnmute();
+      }
     } catch (error) {
       voice.message = error.message || '语音操作失败';
     } finally {
       voice.actionPending = false;
-    }
-    await refreshVoice();
-  });
-
-  const hold = $('#voiceHold');
-  if (!hold) return;
-
-  const startHold = async event => {
-    event.preventDefault();
-    const voice = state.voice;
-    const data = voice.status;
-    if (!data || voiceStateName(data) !== 'listening') return;
-    if (voice.muteTimer) {
-      clearTimeout(voice.muteTimer);
-      voice.muteTimer = null;
-    }
-    if (voice.holding) return;
-    voice.holding = true;
-    voice.message = '';
-    renderVoice();
-    try {
-      await api.voiceUnmute();
-    } catch (error) {
-      voice.message = error.message || '解除静音失败';
-    }
-    await refreshVoice();
-  };
-
-  const endHold = () => {
-    const voice = state.voice;
-    if (!voice.holding) return;
-    voice.holding = false;
-    renderVoice();
-    if (voice.muteTimer) clearTimeout(voice.muteTimer);
-    // 松开后保留 1.5 秒收音，让 VAD 把最后一句切完再静音。
-    voice.muteTimer = setTimeout(async () => {
-      voice.muteTimer = null;
-      try {
-        await api.voiceMute();
-      } catch (error) {
-        voice.message = error.message || '静音失败';
-      }
       await refreshVoice();
-    }, 1500);
-  };
-
-  hold.addEventListener('pointerdown', startHold);
-  hold.addEventListener('pointerup', endHold);
-  hold.addEventListener('pointercancel', endHold);
-  hold.addEventListener('pointerleave', endHold);
-  window.addEventListener('pointerup', endHold);
+    }
+  }
+  $('#voiceToggle')?.addEventListener('click', () => changeVoice(false));
+  $('#voiceControlToggle')?.addEventListener('click', () => changeVoice(true));
 }
 
 function bindVisionControls() {
@@ -1755,7 +1766,7 @@ function bindVisionControls() {
           toast('已关闭摄像头');
         } else {
           await api.visionCameraStart();
-          toast('机械臂已下探到观察姿态，请在本机启动 YOLO 识别');
+          toast('机械臂已下探到观察姿态，正在启动物品识别');
         }
       } catch (error) {
         toast(`操作失败：${error.message}`);
