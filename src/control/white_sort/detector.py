@@ -59,6 +59,75 @@ class Detector:
         for i in np.asarray(cv2.dnn.NMSBoxes(boxes,scores,.35,.45)).flatten():
             yield labels[i], round(scores[i],4), boxes[i]
 
+    def edge_predictions(self, image):
+        items = list(self.predict(image))
+        # Retry only dark, clipped corners. Keep all original neighbours.
+        for top, patch in [(True, image[:35,400:600]), (False, image[435:,:95])]:
+            if np.mean(patch.max(axis=2) < 95) < .12:
+                continue
+            def in_corner(box):
+                x,y,w,h = box
+                return (x >= 365 and y <= 6) if top else (x <= 3 and y >= 270)
+            matches = [a for a in items if in_corner(a[2])]
+            if not top and len(matches) == 1 and matches[0][0] != 'recyclable':
+                b,g,r = cv2.split(patch.astype(np.float32))
+                if np.mean((b-g > 22) & (b-r > 30) & (b > 42)) > .40:
+                    # Keep the original geometry; require model confirmation
+                    # on the same cube after extending the clipped edges.
+                    original = matches[0]
+                    ox,oy,ow,oh = original[2]
+                    padded = cv2.copyMakeBorder(image,0,28,28,0,cv2.BORDER_REPLICATE)
+                    confirmed = [s for c,s,(x,y,w,h) in self.predict(padded[28:,:640])
+                                 if c == 'recyclable' and s >= .55 and x <= 5
+                                 and abs(y+28-oy) <= 16 and abs(x+w-28-ox-ow) <= 24
+                                 and h >= 160 and oh >= 150 and oy+oh >= 470]
+                    items[items.index(original)] = (
+                        ('recyclable', max(confirmed), original[2]) if confirmed
+                        else (original[0], 0., original[2]))
+                    continue
+            if len(matches) > 1 or (matches and matches[0][1] >= .55):
+                continue
+            if top:
+                retry = cv2.LUT(image, np.uint8(255*(np.arange(256)/255.)**.45))
+            else:
+                padded = cv2.copyMakeBorder(image,0,28,28,0,cv2.BORDER_REPLICATE)
+                retry = cv2.flip(padded[28:,:640], 1)
+            for cls, score, box in self.predict(retry):
+                x,y,w,h = box
+                if not top:
+                    x = 640-x-w
+                    if h < 160 or x+w <= 28 or y+28 > 330:
+                        continue
+                    left = max(0, x-28)
+                    box = [left,y+28,x+w-28-left,min(h,452-y)]
+                if score < .55 or not in_corner(box):
+                    continue
+                if cls != 'recyclable' or np.mean(
+                    patch[:,:,0].astype(float) - patch[:,:,2] > 24) < .10:
+                    continue
+                if matches:
+                    if cls != matches[0][0]:
+                        continue
+                    items.remove(matches[0])
+                items.append((cls,score,box))
+                break
+        return [item for item in items if not self.border_echo(image, item, items)]
+
+    @staticmethod
+    def border_echo(image, item, items):
+        # A duplicate of the top-left cube can trail down the black mat edge.
+        # Only discard a non-cube shape with a visibly empty lower half.
+        x,y,w,h = item[2]
+        if not (x <= 2 and y <= 50 and w < 50 and h > 270 and h > 6*w):
+            return False
+        bottoms = [b+d for _,s,(a,b,c,d) in items if s >= .55 and a <= 3
+                   and b <= 6 and c >= 100 and 110 <= d <= 185]
+        if len(bottoms) != 1 or y+h-bottoms[0] < 120:
+            return False
+        tail = image[bottoms[0]:y+h, x:x+w]
+        return (np.mean(tail.min(axis=2) > 145) > .94
+                and np.mean(np.ptp(tail, axis=2) > 40) < .01)
+
     def detect(self, image, seq):
         started = time.monotonic()
         result = dict(frame_id=str(seq), model=MODEL, detections=[], outline=[], unreachable=[])
@@ -70,7 +139,7 @@ class Detector:
         except ValueError as exc:
             mat = None
             result['error'] = str(exc)
-        for cls, score, box in self.predict(image):
+        for cls, score, box in self.edge_predictions(image):
             x,y,w,h = box
             item = dict(class_id=cls, confidence=score, bbox_px=box, center_px=[x+w//2,y+h//2],
                         frame_id=str(seq), reachable=False)
@@ -79,6 +148,10 @@ class Detector:
                 item['reason'] = result['error']
                 continue
             uv = mat.locate(box)
+            if cls == 'other' and uv[0] > 0:
+                uv = mat.refine_upper_right(image, box, uv)
+            else:
+                uv = mat.refine_upper_contact(image, box, uv)
             item['grasp_px'] = np.rint(mat.pixels([uv])[0]).astype(int).tolist()
             xx, yy = map(float,uv)
             item['xy_mm'] = [round(xx,1),round(yy+self.cfg['center_y'],1)]
@@ -88,7 +161,7 @@ class Detector:
                 item['reason'] = '置信度不足'
             elif not (50 <= w <= 228 and 45 <= h <= 270):
                 item['reason'] = '目标尺寸异常'
-            elif not plan(*item['xy_mm'],self.cfg):
+            elif not plan(*item['xy_mm'],self.cfg,cls):
                 item['reason'] = '超出关节可达范围'
             else:
                 item['reachable'] = True
