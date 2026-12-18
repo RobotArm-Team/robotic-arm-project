@@ -120,7 +120,7 @@ SORT_LABELS = {
     "kitchen": "厨余垃圾",
     "other": "其他垃圾",
 }
-HIDDEN_ACTIONS = {"auto_sort"}  # 自动分拣模式由「垃圾分拣」页开关控制，不在通用动作清单展示
+HIDDEN_ACTIONS = {"auto_sort", "white_once", "white_auto", "white_view"}  # 自动分拣模式由「垃圾分拣」页开关控制，不在通用动作清单展示
 
 # 可选：若检测器仍回调 Java 后端（:8080/api/v1/vision/detections），把后端的
 # /api/v1/vision/latest 地址填在这里，robot_agent 在缓存为空/过期时会主动拉取，
@@ -388,6 +388,9 @@ class ArmController:
         self._move(P_INSPECT, 1500)
 
     ACTIONS = {
+        "white_view": ("白区观察位", "act_white_view", 2),
+        "white_once": ("白区单次分拣", "act_white_once", 19),
+        "white_auto": ("白区连续分拣", "act_white_auto", 0),
         "home": ("归位", "act_home", 1),
         "dance": ("跳舞", "act_dance", 9),
         "stack": ("积木堆叠", "act_stack", 26),
@@ -505,7 +508,21 @@ class ArmController:
             self._wait(0.5)
         log("自动分拣模式已关闭")
 
+    def act_white_view(self):
+        WHITE.run(self, "white_view")
+
+    def act_white_once(self):
+        WHITE.run(self, "white_once")
+
+    def act_white_auto(self):
+        WHITE.run(self, "white_auto")
+
     def act_sort_any(self):
+        if WHITE is not None:
+            return self.act_white_once()
+        return self.act_sort_legacy()
+
+    def act_sort_legacy(self):
         """任意位置分拣：YOLO 识别类别+像素坐标 -> 透视标定映射到机械臂坐标 -> 逆解抓取 -> 投筐。"""
         try:
             import numpy as np
@@ -613,6 +630,8 @@ class ArmController:
             log("动作完成 %s" % label)
         except StopRequested:
             log("动作被停止 %s" % label)
+            if self.current in WHITE_ACTIONS:
+                return
             try:
                 self.act_home()
             except Exception:
@@ -645,6 +664,8 @@ class ArmController:
 
 
 CTRL = ArmController()
+WHITE = None
+WHITE_ACTIONS = {"white_once", "white_auto", "white_view", "sort_any"}
 GESTURE = None
 
 
@@ -732,6 +753,8 @@ def vision_status():
         else:
             result["camera"] = health.get("status")
             result["error"] = health.get("error")
+    if WHITE is not None:
+        result["white"] = WHITE.status(result["running"] and result["camera"] == "READY")
     return result
 
 
@@ -988,6 +1011,11 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             body = {}
         try:
+            if CTRL.current in WHITE_ACTIONS and path in (
+                    "/gesture/control/start", "/voice/control/start", "/gesture/start",
+                    "/vision/stop", "/vision/start"):
+                self._send(409, {"error": "busy", "action": CTRL.current})
+                return
             if path == "/gesture/start":
                 vision_stop()
                 started = gesture_worker().start()
@@ -1018,6 +1046,10 @@ class Handler(BaseHTTPRequestHandler):
                 GCONTROL.stop()
                 if GESTURE is not None:
                     GESTURE.stop()
+                if WHITE is not None:
+                    vision_start()
+                    self._send(202, {"status": "STARTED", "inspect": False, "vision": vision_status()})
+                    return
                 if CTRL.start("inspect"):
                     threading.Thread(target=_delayed_vision_start, daemon=True).start()
                     self._send(202, {"status": "INSPECTING",
@@ -1080,14 +1112,17 @@ class Handler(BaseHTTPRequestHandler):
                 GCONTROL.stop()
                 was_busy = CTRL.busy
                 CTRL.stop()
-                if not was_busy:
+                if not was_busy and WHITE is None:
                     # 空闲时也归位，保证「停止」按钮始终有可见反馈
                     CTRL.start("home")
-                self._send(202, {"status": "STOPPING" if was_busy else "HOMING",
+                self._send(202, {"status": "STOPPING" if was_busy else ("IDLE" if WHITE else "HOMING"),
                                  "busy": was_busy})
                 return
             if path.startswith("/actions/"):
                 name = path[len("/actions/"):]
+                if name.startswith("white_") and WHITE is None:
+                    self._send(503, {"error": "white_sort model unavailable"})
+                    return
                 if name not in CTRL.ACTIONS:
                     self._send(404, {"error": "unknown action", "action": name})
                     return
@@ -1178,6 +1213,9 @@ def start_vision_receiver(port=None):
 
 
 if __name__ == "__main__":
+    if os.path.isfile(os.path.join(BASE_DIR,"models","block-full-v3-map32-best.onnx")):
+        from white_sort import Workspace
+        WHITE = Workspace(sys.modules[__name__])
     log("robot_agent 启动 port=%d dry_run=%s" % (PORT, DRY_RUN))
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
 

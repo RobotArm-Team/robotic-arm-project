@@ -23,7 +23,7 @@ const VIEW_META = {
   statistics: { title: '分类统计', subtitle: '任务成功率与识别类别分布' },
   exceptions: { title: '异常日志', subtitle: '坐标越界、安全拦截与任务失败的可观测记录' },
   robot: { title: '机械臂控制', subtitle: '后端转发到板子 robot_agent，点击按钮即执行真实动作' },
-  vision: { title: '垃圾分拣', subtitle: '摄像头识别四类垃圾，确认后由机械臂抓取投放到对应料筐' },
+  vision: { title: '垃圾分拣', subtitle: '白区定位与四类积木分拣 · 板端实时识别' },
   voice: { title: '语音识别', subtitle: '机械臂 USB 麦克风持续识别，语音控制可单独开关' },
   gesture: { title: '手势识别', subtitle: '板子摄像头实时识别，画面与手势类别经后端透传' },
   tasks: { title: '任务受理', subtitle: '提交分拣任务、查询结果与软件安全停止' },
@@ -146,7 +146,7 @@ const state = {
     latest: null,
     stale: false,
     message: '',
-    autoSort: { running: false, pending: false, cycles: 0, lastSort: null, status: '' },
+    autoSort: { running: false, pending: false, status: '' },
     inFlight: false,
     frameUrl: '',
     frameBlob: null,
@@ -219,10 +219,24 @@ function healthBadge(status) {
   return `<span class="badge badge-health-${escapeHtml(key || 'offline')}">${escapeHtml(HEALTH_LABELS[status] || status || '未知')}</span>`;
 }
 
+const metricIcons = {
+  '系统状态': 'M2 12h5l3-8 4 16 3-8h5',
+  '机械臂状态': 'M3 21h12M6 21l-1-8 9-8 5 4m-3 5V10h6v4M9 21v-6l7-6',
+  '急停状态': 'M12 2 3 6v6q1 7 9 10 8-3 9-10V6z M12 8v5m0 3v.1',
+  '故障状态': 'M12 3 2 20h20z M12 9v4m0 3v.1',
+  '任务总数': 'M8 5H4v16h16V5h-4M8 3h8v4H8zM8 12h8m-8 4h6',
+  '成功数': 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M8 12l3 3 5-6',
+  '失败数': 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M9 9l6 6m0-6-6 6',
+  '成功率': 'M3 18l7-7 4 4 7-9m-6 0h6v6',
+};
+
 function renderCard({ label, value, hint, tone = '', small = false }) {
   return `
     <div class="card ${tone}">
-      <span class="card-label">${escapeHtml(label)}</span>
+      <span class="card-label">
+        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="${metricIcons[label] || 'M5 20v-7m7 7V4m7 16V9'}"/></svg>
+        ${escapeHtml(label)}
+      </span>
       <strong class="card-value${small ? ' small' : ''}">${value}</strong>
       <span class="card-hint">${escapeHtml(hint || '')}</span>
     </div>`;
@@ -694,8 +708,8 @@ function renderRobot() {
       renderCard({
         label: '执行状态',
         value: offline ? '—' : busy ? '执行中' : '空闲',
-        hint: busy ? `当前动作：${robotActionLabel(runningAction)}` : '可以下发新动作',
-        tone: busy ? 'tone-warn' : 'tone-success',
+        hint: offline ? '代理离线，暂时无法下发动作' : busy ? `当前动作：${robotActionLabel(runningAction)}` : '可以下发新动作',
+        tone: offline ? '' : busy ? 'tone-warn' : 'tone-success',
         small: true,
       }),
       renderCard({
@@ -707,9 +721,9 @@ function renderRobot() {
       }),
       renderCard({
         label: '最近错误',
-        value: agent && agent.last_error ? '有' : '无',
-        hint: agent && agent.last_error ? agent.last_error : offline ? '—' : '暂无异常',
-        tone: agent && agent.last_error ? 'tone-danger' : 'tone-success',
+        value: offline ? '连接异常' : agent?.last_error ? '有' : '无',
+        hint: offline ? robot.error?.message || '等待代理连接' : agent?.last_error || '暂无异常',
+        tone: offline || agent?.last_error ? 'tone-danger' : 'tone-success',
         small: true,
       }),
     ].join('');
@@ -721,7 +735,7 @@ function renderRobot() {
       statusHint.textContent = '未连接机械臂代理，请确认板子上已启动 robot_agent.py';
     } else {
       statusHint.textContent = [
-        `状态 ${health.status || '—'}`,
+        `状态 ${agent?.status || health.status || '—'}`,
         dryRun ? '演练模式' : '实机驱动',
         busy ? `正在执行 ${robotActionLabel(runningAction)}` : '空闲',
       ].join(' · ');
@@ -765,6 +779,11 @@ async function refreshRobot() {
     const [health, agent] = await Promise.all([api.robotHealth(), api.robotState()]);
     state.robot.health = health;
     state.robot.agent = agent;
+    // 首次打开时代理可能离线，重连后用状态接口的实际动作替换备用清单。
+    if (Array.isArray(agent?.actions) && agent.actions.length) {
+      state.robot.actions = agent.actions;
+      state.robot.actionsLoaded = true;
+    }
     state.robot.error = null;
   } catch (error) {
     state.robot.health = null;
@@ -1099,6 +1118,30 @@ function drawVisionDetections(detections) {
   if (canvas.width !== image.naturalWidth) canvas.width = image.naturalWidth;
   if (canvas.height !== image.naturalHeight) canvas.height = image.naturalHeight;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
+  const white = state.vision.camera?.white;
+  if (white?.fresh && white.outline?.length) {
+    ctx.save();
+    ctx.scale(canvas.width / 640, canvas.height / 480);
+    const polygon = points => {
+      ctx.beginPath();
+      points.forEach(([x,y],i) => i ? ctx.lineTo(x,y) : ctx.moveTo(x,y));
+      ctx.closePath();
+    };
+    polygon(white.outline);
+    ctx.strokeStyle = '#00e3c1';
+    ctx.lineWidth = 3;
+    ctx.stroke();
+    ctx.clip();
+    if (white.unreachable?.length) {
+      polygon(white.unreachable);
+      ctx.fillStyle = 'rgba(216,39,61,.31)';
+      ctx.fill();
+      ctx.strokeStyle = '#b82439';
+      ctx.setLineDash([7,5]);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
   if (!Array.isArray(detections) || !detections.length) return;
 
   const lineWidth = Math.max(2, Math.round(canvas.width / 320));
@@ -1115,6 +1158,17 @@ function drawVisionDetections(detections) {
     ctx.strokeStyle = color;
     ctx.lineWidth = lineWidth;
     ctx.strokeRect(x, y, width, height);
+    if (item.grasp_px) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(...item.grasp_px, 7, 0, 2*Math.PI);
+      ctx.fillStyle = item.reachable ? '#007b68' : '#c62440';
+      ctx.fill();
+      ctx.lineWidth = 3;
+      ctx.strokeStyle = '#fff';
+      ctx.stroke();
+      ctx.restore();
+    }
 
     const confidence = typeof item.confidence === 'number'
       ? ` ${(item.confidence * 100).toFixed(0)}%`
@@ -1142,16 +1196,19 @@ function renderVision() {
     badge.textContent = ready ? '摄像头已就绪' : running ? '启动中' : '未开启';
   }
 
+  const white = camera.white;
+  $('#visionMsg').textContent = vision.message || '';
   const hint = $('#visionHint');
   if (hint) {
     hint.textContent = camera.error
       ? `摄像头异常：${camera.error}`
-      : running ? '等待 YOLO 识别结果回传…' : '点击「开启摄像头」启动板子画面';
+       : !running ? '点击「开启摄像头」启动画面'
+      : white?.phase || white?.error || (white?.outline?.length ? '白区已定位' : '等待白区定位');
   }
 
   const toggle = $('#visionToggle');
   if (toggle) {
-    toggle.disabled = Boolean(vision.inFlight);
+    toggle.disabled = Boolean(vision.inFlight || vision.robot?.busy || vision.autoSort.pending);
     toggle.textContent = running ? '关闭摄像头' : '开启摄像头';
   }
 
@@ -1162,8 +1219,8 @@ function renderVision() {
 
   const modelEl = $('#visionModel');
   if (modelEl) {
-    modelEl.textContent = rawDetection && rawDetection.model
-      ? `模型 ${rawDetection.model}`
+    modelEl.textContent = white?.model || rawDetection?.model
+      ? `模型 ${white?.model || rawDetection.model}`
       : '模型 —';
   }
 
@@ -1211,7 +1268,7 @@ function renderVision() {
             : '—';
           return `<li><span class="vision-dot" style="background:${color}"></span>`
             + `<span class="vision-list-label">${escapeHtml(classLabel(item.class_id))}</span>`
-            + `<span class="vision-list-conf">${confidence}</span></li>`;
+            + `<span class="vision-list-conf">${escapeHtml(item.reason || '')} ${confidence}</span></li>`;
         })
         .join('')
       : '';
@@ -1225,29 +1282,25 @@ function renderVision() {
   }
 
   const auto = vision.autoSort;
+  const robot = vision.robot;
+  const enabled = running && white?.enabled && robot && !robot.busy && !auto.pending && !robot.voice_control?.enabled;
+  $('#whiteView').disabled = !enabled;
+  $('#whiteOnce').disabled = !(enabled && white.fresh && white.reachable);
   const autoBtn = $('#visionAutoSortBtn');
-  if (autoBtn) {
-    autoBtn.disabled = Boolean(auto.pending);
-    autoBtn.textContent = auto.running ? '关闭垃圾分拣模式' : '开启垃圾分拣模式';
-    autoBtn.className = auto.running ? 'btn danger' : 'btn primary';
-  }
-
-  const sortHint = $('#visionSortHint');
-  if (sortHint) {
-    if (auto.running) {
-      const parts = ['自动分拣模式运行中', `已分拣 ${auto.cycles || 0} 件`];
-      if (auto.lastSort && auto.lastSort.ok) {
-        parts.push(`最近一次：${classLabel(auto.lastSort.class_id)}`);
-      } else if (auto.lastSort && auto.lastSort.error) {
-        parts.push(auto.lastSort.error);
-      }
-      sortHint.textContent = `${parts.join('；')}。`;
-    } else if (auto.status) {
-      sortHint.textContent = auto.status;
-    } else {
-      sortHint.textContent = '开启垃圾分拣模式后，机械臂会持续识别固定取件点，有垃圾就自动分拣。';
-    }
-  }
+  autoBtn.disabled = !auto.running && !(enabled && white.fresh && white.outline?.length && state.autoRefresh);
+  autoBtn.textContent = auto.running ? '关闭连续分拣' : '连续分拣';
+  autoBtn.className = auto.running ? 'btn danger' : 'btn';
+  const target = $('#whiteTarget');
+  target.textContent = white?.moving ? white.phase
+    : white?.error || (white?.xy_mm
+      ? `抓取点 X ${white.xy_mm[0]} · Y ${white.xy_mm[1]} mm　${white.reason || '预计可达'}`
+      : white?.outline?.length ? '等待积木进入白区' : '等待白区定位');
+  target.classList.toggle('blocked', Boolean(white?.reason || white?.error));
+  const last = robot?.last_sort;
+  $('#visionSortHint').textContent = auto.status || (robot?.busy
+    ? `${white?.phase || '机械臂执行中'} · 已复核移走 ${robot.auto_cycles || 0} 件`
+    : last?.error || (last?.removed ? `原位已清空 · ${classLabel(last.class_id)}，请核对是否入筐。`
+    : '确认人员已离开活动范围、料筐就位后再分拣。'));
   renderDatasetCapture();
 }
 
@@ -1262,17 +1315,23 @@ async function refreshVision() {
     ]);
     if (data) {
       vision.camera = data.camera || null;
-      vision.latest = stabilizeVision(vision, data.latest, performance.now());
+      const white = data.camera?.white;
+      vision.latest = white ? {
+        detection: white.fresh && white.detections?.length ? white : null,
+        age_ms: white.age_ms, stale: false,
+      } : stabilizeVision(vision, data.latest, performance.now());
       const detector = $('#visionDetector');
-      if (detector) detector.textContent = data.detector ? '物品识别 v3 · ' + data.detector : '';
+      if (detector) detector.textContent = white ? (white.fresh ? '板端 YOLO' : '') : data.detector ? '物品识别 v3 · ' + data.detector : '';
       vision.stale = Boolean(data.latest && data.latest.stale);
     }
-    if (robot) {
-      vision.autoSort.running = robot.action === 'auto_sort';
-      vision.autoSort.cycles = typeof robot.auto_cycles === 'number' ? robot.auto_cycles : 0;
-      vision.autoSort.lastSort = robot.last_sort || null;
-    }
+    vision.robot = robot;
+    vision.autoSort.running = robot?.action === 'white_auto';
+    vision.message = '';
   } catch (error) {
+    vision.camera = null;
+    vision.latest = null;
+    vision.robot = null;
+    vision.autoSort.running = false;
     vision.message = error.message || '视觉状态获取失败';
   } finally {
     vision.inFlight = false;
@@ -1280,65 +1339,29 @@ async function refreshVision() {
   renderVision();
 }
 
-/** 自动分拣模式开关：开启后板子循环识别固定取件点并分拣，关闭后停止识别。 */
-async function toggleAutoSort() {
+async function runWhiteAction(action) {
   const vision = state.vision;
   const auto = vision.autoSort;
   if (auto.pending) return;
-  const wasRunning = auto.running;
+  if (action === 'white_auto' && auto.running) {
+    $('#visionStopBtn').click();
+    return;
+  }
+  const name = {white_auto:'连续分拣',white_once:'单次分拣',white_view:'返回观察位'}[action];
+  if (!window.confirm(`${name}会让机械臂移动。请确认活动范围内无人、无障碍物，料筐已就位。`)) return;
   auto.pending = true;
+  auto.status = '';
   renderVision();
   try {
-    if (wasRunning) {
-      await api.robotStop();
-      auto.status = '已关闭垃圾分拣模式，不再自动识别分拣。';
-      toast('已关闭垃圾分拣模式');
-      // 等机械臂停下后重新下探，让画面继续对着桌面
-      try {
-        for (let i = 0; i < 12; i += 1) {
-          await delay(500);
-          const st = await api.robotState();
-          if (st && !st.busy) break;
-        }
-        if (vision.camera && vision.camera.running) {
-          await api.visionCameraStart();
-        }
-      } catch {
-        // 停止过程中的轮询失败可忽略
-      }
-    } else {
-      if (!(vision.camera && vision.camera.running)) {
-        auto.status = '正在下探到观察姿态并启动摄像头…';
-        renderVision();
-        await api.visionCameraStart();
-        await waitVisionReady(vision);
-      }
-      await api.runRobotAction('auto_sort');
-      auto.status = '垃圾分拣模式已开启：机械臂会自动识别固定取件点并分拣。';
-      toast('已开启垃圾分拣模式');
-    }
+    await api.runRobotAction(action);
+    toast(`已提交${name}`);
   } catch (error) {
-    auto.status = `${wasRunning ? '关闭' : '开启'}失败：${error.message}`;
-    toast(auto.status);
+    auto.status = error.message;
+    toast(error.message, 'error');
   } finally {
     auto.pending = false;
     await refreshVision();
-    renderVision();
   }
-}
-
-async function waitVisionReady(vision, attempts = 25) {
-  for (let i = 0; i < attempts; i += 1) {
-    await delay(400);
-    try {
-      const status = await api.visionStatus();
-      if (status && status.camera) vision.camera = status.camera;
-    } catch {
-      // 启动窗口内轮询失败属正常
-    }
-    if (vision.camera && vision.camera.running) return;
-  }
-  throw new Error('摄像头启动超时，请稍后重试');
 }
 
 async function loadVisionFrame() {
@@ -1766,7 +1789,7 @@ function bindVisionControls() {
           toast('已关闭摄像头');
         } else {
           await api.visionCameraStart();
-          toast('机械臂已下探到观察姿态，正在启动物品识别');
+          toast('摄像头已开启，正在加载识别结果');
         }
       } catch (error) {
         toast(`操作失败：${error.message}`);
@@ -1779,7 +1802,9 @@ function bindVisionControls() {
 
   const autoBtn = $('#visionAutoSortBtn');
   if (autoBtn) {
-    autoBtn.addEventListener('click', toggleAutoSort);
+    autoBtn.addEventListener('click', () => runWhiteAction('white_auto'));
+    $('#whiteView').addEventListener('click', () => runWhiteAction('white_view'));
+    $('#whiteOnce').addEventListener('click', () => runWhiteAction('white_once'));
   }
 
   const stopBtn = $('#visionStopBtn');
@@ -1788,7 +1813,7 @@ function bindVisionControls() {
       stopBtn.disabled = true;
       try {
         await api.robotStop();
-        toast('停止指令已下发：机械臂将停止动作并归位');
+        toast('已请求停止后续动作');
       } catch (error) {
         toast(`停止失败：${error.message}`);
       } finally {
@@ -2137,7 +2162,7 @@ function bindRobotControls() {
     renderRobot();
     try {
       await api.robotStop();
-      toast('停止指令已下发，机械臂将归位', 'success');
+      toast('已请求停止后续动作', 'success');
     } catch (error) {
       const detail = error.code ? `${error.code}：${error.message}` : error.message;
       toast(detail || '停止指令下发失败', 'error');
@@ -2224,7 +2249,7 @@ function bindGestureControls() {
     stopAction.disabled = true;
     try {
       await api.robotStop();
-      toast('停止指令已下发，机械臂将归位', 'success');
+      toast('已请求停止后续动作', 'success');
     } catch (error) {
       const detail = error.code ? `${error.code}：${error.message}` : error.message;
       toast(detail || '停止指令下发失败', 'error');

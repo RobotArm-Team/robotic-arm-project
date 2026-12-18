@@ -1,0 +1,234 @@
+"""White mat sorting on the board. Only an explicit action can request motion."""
+import math
+import threading
+import time
+
+from .detector import Detector, MODEL, config, cv2, np
+from .kinematics import corner_weight, plan
+
+ACTIONS = {'white_view', 'white_once', 'white_auto', 'sort_any'}
+
+
+def same_target(a, b):
+    return (a and b and a.get('reachable') and b.get('reachable')
+            and a['class_id'] == b['class_id']
+            and math.dist(a['xy_mm'], b['xy_mm']) < 5)
+
+
+class Workspace:
+    def __init__(self, agent):
+        self.agent = agent
+        self.cfg = config()
+        self.last_poll = 0
+        self.snapshot = (0, {})
+        self.phase = ''
+        self.moving = False
+        self.lock = threading.Lock()
+        self.worker = None
+
+    def status(self, online):
+        now = time.monotonic()
+        if online:
+            self.last_poll = now
+            with self.lock:
+                if self.worker is None or not self.worker.is_alive():
+                    self.worker = threading.Thread(target=self.watch, daemon=True)
+                    self.worker.start()
+        stamp, data = self.snapshot
+        fresh = online and not self.moving and 0 <= now-stamp < 1.6
+        return dict(data if fresh else {}, model=MODEL, fresh=fresh, phase=self.phase,
+                    enabled=self.cfg['motion_enabled'], moving=self.moving,
+                    age_ms=int(1000*(now-stamp)) if fresh else None)
+
+    def watch(self):
+        detector = None
+        previous = None
+        while True:
+            if self.moving or time.monotonic()-self.last_poll > 4:
+                previous = None
+                time.sleep(.2)
+                continue
+            try:
+                if detector is None:
+                    detector = Detector(self.cfg)
+                health = self.agent._vision_health() or {}
+                seq = health.get('frame_count')
+                if health.get('status') != 'READY' or not isinstance(seq,int):
+                    raise ValueError('等待相机新帧')
+                if seq == previous:
+                    time.sleep(.08)
+                    continue
+                previous = seq
+                stamp = time.monotonic()
+                frame = self.agent.vision_frame()
+                if not frame:
+                    raise ValueError('未取到相机画面')
+                im = cv2.imdecode(np.frombuffer(frame,np.uint8), cv2.IMREAD_COLOR)
+                data = detector.detect(im,seq)
+                if not self.moving:
+                    self.snapshot = stamp, data
+                time.sleep(.08)
+            except Exception as e:
+                self.snapshot = time.monotonic(), {'error':str(e), 'detections':[]}
+                time.sleep(.6)
+
+    def check(self, ctrl):
+        if ctrl._stop.is_set():
+            raise self.agent.StopRequested()
+        if self.agent.GCONTROL.enabled or getattr(getattr(self.agent,'VCONTROL',None),'enabled',False):
+            raise ValueError('请先关闭手势和语音控制')
+        if not self.cfg['motion_enabled']:
+            raise ValueError('白区标定为仅预览')
+
+    def verify(self, ctrl, q, tolerance=4):
+        if self.agent.DRY_RUN:
+            return
+        arm = ctrl._ensure_arm()
+        for i, target in enumerate(q,1):
+            self.check(ctrl)
+            for _ in range(3):
+                val = arm.Arm_serial_servo_read(i)
+                if val is not None and abs(target-val) <= tolerance:
+                    break
+                ctrl._wait(.07)
+            else:
+                raise ValueError('%d 号舵机反馈 %s°，目标 %d°，已中止' % (i,val,target))
+
+    def move(self, ctrl, q, ms=1100):
+        self.check(ctrl)
+        if len(q)!=5 or not all(0<=x<=180 for x in q):
+            raise ValueError('姿态超出关节限位')
+        ctrl._move(q,ms)
+        ctrl._wait(.12)
+        self.verify(ctrl,q)
+
+    def clamp(self, ctrl, closed, gentle=False):
+        self.check(ctrl)
+        target = self.cfg['close'] if closed else 60
+        if not self.agent.DRY_RUN:
+            arm = ctrl._ensure_arm()
+            if closed and gentle:
+                # Let the cube settle between the jaws before final closure.
+                arm.Arm_serial_servo_write(6, 125, 650)
+                ctrl._wait(.75)
+                self.check(ctrl)
+            arm.Arm_serial_servo_write(6,target,500)
+            ctrl._wait(.85 if closed else .6)
+            feedback = arm.Arm_serial_servo_read(6)
+            self.agent.log('白区夹爪 目标=%s° 实际=%s°' % (target, feedback))
+            if feedback is None or abs(feedback-target) > (16 if closed else 5):
+                raise ValueError('夹爪角度反馈异常，已停止后续动作')
+
+    def acquire(self, ctrl, auto):
+        self.phase = '正在核对目标位置'
+        self.verify(ctrl,self.cfg['observe'],3)
+        start = time.monotonic()
+        last_id, anchor, count = None, None, 0
+        while time.monotonic()-start < (25 if auto else 6):
+            self.check(ctrl)
+            now = time.monotonic()
+            if now-self.last_poll > 3:
+                raise ValueError('分拣页面已断开，停止取件')
+            stamp, data = self.snapshot
+            if stamp > start and data.get('error'):
+                raise ValueError(data['error'])
+            if stamp > start and data.get('frame_id') != last_id and now-stamp < 1.2:
+                last_id = data.get('frame_id')
+                if not data.get('reachable'):
+                    count, anchor = 0, None
+                    self.phase = data.get('reason','等待可抓取的积木')
+                else:
+                    if not same_target(anchor,data):
+                        anchor, count = data, 0
+                    count += 1
+                    if count >= 3:
+                        return data
+            if now-max(stamp,start) > 2.5:
+                raise ValueError('相机或推理超时，已停止')
+            ctrl._wait(.08)
+        raise ValueError('等待超时，未找到连续三帧稳定且可达的目标')
+
+    def cycle(self, ctrl, item):
+        cls = item['class_id']
+        path = plan(*item['xy_mm'],self.cfg)
+        if not path or cls not in self.agent.ANY_BINS:
+            raise ValueError('抓取或料筐位置无效')
+        self.verify(ctrl,self.cfg['observe'],3)
+        stamp, current = self.snapshot
+        if time.monotonic()-stamp>1.2 or not same_target(item,current):
+            raise ValueError('目标已变化，取消抓取')
+        self.moving = True
+        self.snapshot = 0, {}
+        self.phase = '正在抓取' + self.agent.SORT_LABELS[cls]
+        self.clamp(ctrl,False)
+        # Travel above the mat first. Rotate only while raised.
+        high = [path['pick'][0],80,60,50,90]
+        self.move(ctrl,high,1450)
+        self.move(ctrl,path['above'],1450)
+        self.agent.log('白区抓取 xy=%s 目标=%s' % (item['xy_mm'], path['pick']))
+        diagonal = corner_weight(*item['xy_mm'], self.cfg) > .4
+        self.move(ctrl,path['pick'],1350 if diagonal else 900)
+        self.clamp(ctrl,True, gentle=diagonal)
+        self.move(ctrl,path['above'],1200)
+        if not self.agent.DRY_RUN:
+            feedback = ctrl._ensure_arm().Arm_serial_servo_read(6)
+            self.agent.log('白区提起后夹爪=%s°' % feedback)
+            if feedback is None or abs(feedback-self.cfg['close']) > 16:
+                raise ValueError('提起后夹爪反馈异常，停止转向料筐')
+        self.move(ctrl,high,1350)
+        self.phase = '正在向料筐投放'
+        dest = list(self.agent.ANY_BINS[cls])
+        raised = [dest[0],80,60,50,90]
+        self.move(ctrl,raised,1400)
+        self.move(ctrl,dest,1300)
+        self.clamp(ctrl,False)
+        self.move(ctrl,raised,1250)
+        self.move(ctrl,[85,80,60,50,90],1300)
+        self.move(ctrl,self.cfg['observe'],1450)
+        ctrl._wait(.45)
+        self.moving = False
+
+    def run(self, ctrl, name):
+        ctrl.auto_cycles = 0
+        ctrl.last_error = None
+        ctrl.last_sort = None
+        try:
+            self.check(ctrl)
+            if name == 'white_view':
+                self.phase = '恢复白区观察位'
+                self.moving = True
+                self.snapshot = 0, {}
+                self.move(ctrl,self.cfg['observe'],2000)
+                return
+            auto = name == 'white_auto'
+            for _ in range(10 if auto else 1):
+                data = self.acquire(ctrl,auto)
+                self.cycle(ctrl,data)
+                self.phase = '核对原抓取位置'
+                # A disappearing target is evidence of removal, not proof of bin arrival.
+                start = time.monotonic()
+                frames = set()
+                while time.monotonic()-start < 4:
+                    self.check(ctrl)
+                    stamp, view = self.snapshot
+                    if stamp > start and view.get('outline') and not view.get('error'):
+                        frames.add(view['frame_id'])
+                        if any(math.dist(a['xy_mm'],data['xy_mm']) < 18 for a in view['detections']):
+                            raise ValueError('原位置仍有目标，请检查夹爪和投放情况')
+                        if len(frames)>=3:
+                            break
+                    ctrl._wait(.12)
+                else:
+                    raise ValueError('无法复核原位置，停止连续分拣')
+                ctrl.auto_cycles += 1
+                ctrl.last_sort = dict(ok=True, class_id=data['class_id'], xy_mm=data['xy_mm'],
+                                      label=self.agent.SORT_LABELS[data['class_id']], removed=True)
+        except self.agent.StopRequested:
+            ctrl.last_sort = dict(ok=False,error='已停止继续下发动作')
+            raise
+        except Exception as e:
+            ctrl.last_sort = dict(ok=False,error=str(e))
+            raise
+        finally:
+            self.moving = False
+            self.phase = ''
