@@ -1140,6 +1140,17 @@ function drawVisionDetections(detections) {
       ctx.setLineDash([7,5]);
       ctx.stroke();
     }
+    if (white.stack && !white.moving) {
+      // Projected 29 mm footprint at (0,238) in the fixed 640x480 view.
+      polygon([[225,244],[339,237],[348,336],[227,342]]);
+      ctx.setLineDash([8,5]);
+      ctx.strokeStyle = '#39266e';
+      ctx.lineWidth = 5;
+      ctx.stroke();
+      ctx.strokeStyle = '#f2dcff';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
+    }
     ctx.restore();
   }
   if (!Array.isArray(detections) || !detections.length) return;
@@ -1213,8 +1224,9 @@ function renderVision() {
   }
 
   const latest = vision.latest || {};
-  const rawDetection = latest.detection || null;
-  const detections = visionDetections(latest);
+  const stackTop = white?.fresh && white.stack?.ready && white.stack?.detection;
+  const rawDetection = stackTop || latest.detection || null;
+  const detections = stackTop ? [stackTop] : visionDetections(latest);
   const detection = detections.length ? rawDetection : null;
 
   const modelEl = $('#visionModel');
@@ -1285,9 +1297,24 @@ function renderVision() {
   const robot = vision.robot;
   const enabled = running && white?.enabled && robot && !robot.busy && !auto.pending && !robot.voice_control?.enabled;
   $('#whiteView').disabled = !enabled;
+  const stack = white?.fresh ? white.stack : null;
+  const layers = Number.isInteger(stack?.layers) ? stack.layers : null;
+  $('#stackLayers').textContent = '固定点堆叠 · ' + (layers ? layers + ' 层' : '待确认');
+  $('#stackDetail').textContent = robot?.action === 'white_stack'
+    ? (white?.phase || '逐层分拣中')
+    : stack?.ready ? '顶层 · ' + classLabel(stack.top) + (stack.detection?.source === 'apple_icon' ? '（苹果核图案匹配）' : '') + '，从上往下分拣'
+    : stack?.blocked && !layers ? stack.reason || '等待确认堆叠高度'
+    : stack && !layers ? '层数待确认，请将底块对齐紫色虚线框，逐层叠齐'
+    : stack?.reason || (running ? '等待板端层数识别' : '开启相机后识别 1–4 层');
+  $('#stackSort').disabled = !(enabled && stack?.ready && state.autoRefresh);
+  const sortingStack = robot?.action === 'white_stack';
+  $('#stackSort').textContent = sortingStack ? '自动分拣中' : '开启自动逐层分拣';
+  $('#stackGuide').textContent = sortingStack
+    ? '回到观察位后自动识别新层数并继续。运行中请勿伸手，需终止时点「停止当前动作」。'
+    : '一次开启，自动适应 1–4 层。请保持自动刷新，人员离开机械臂活动范围。';
   $('#whiteOnce').disabled = !(enabled && white.fresh && white.reachable);
   const autoBtn = $('#visionAutoSortBtn');
-  autoBtn.disabled = !auto.running && !(enabled && white.fresh && white.outline?.length && state.autoRefresh);
+  autoBtn.disabled = !auto.running && !(enabled && white.fresh && white.outline?.length && state.autoRefresh && !stack?.blocked && !(layers > 1));
   autoBtn.textContent = auto.running ? '关闭连续分拣' : '连续分拣';
   autoBtn.className = auto.running ? 'btn danger' : 'btn';
   const target = $('#whiteTarget');
@@ -1296,6 +1323,10 @@ function renderVision() {
       ? `抓取点 X ${white.xy_mm[0]} · Y ${white.xy_mm[1]} mm　${white.reason || '预计可达'}`
       : white?.outline?.length ? '等待积木进入白区' : '等待白区定位');
   target.classList.toggle('blocked', Boolean(white?.reason || white?.error));
+  if (stack?.ready && layers > 1) {
+    target.textContent = `堆叠底座 X ${stack.xy_mm[0]} · Y ${stack.xy_mm[1]} mm，先抓第 ${layers} 层`;
+    target.classList.remove('blocked');
+  }
   const last = robot?.last_sort;
   $('#visionSortHint').textContent = auto.status || (robot?.busy
     ? `${white?.phase || '机械臂执行中'} · 已复核移走 ${robot.auto_cycles || 0} 件`
@@ -1347,14 +1378,18 @@ async function runWhiteAction(action) {
     $('#visionStopBtn').click();
     return;
   }
-  const name = {white_auto:'连续分拣',white_once:'单次分拣',white_view:'返回观察位'}[action];
-  if (!window.confirm(`${name}会让机械臂移动。请确认活动范围内无人、无障碍物，料筐已就位。`)) return;
+  const name = {white_stack:'固定点逐层分拣（仅限 29 mm 积木，请确认层数、顶层类别和固定位置正确）',white_auto:'连续分拣',white_once:'单次分拣',white_view:'返回观察位'}[action];
+  const label = name;
+  const message = action === 'white_stack'
+    ? '开启后将按最新层数自动抓取，无需再次确认。请确认固定点使用 29 mm 积木、料筐就位、人员已离开活动范围。运行中请勿伸手。'
+    : `${label}会让机械臂移动。请确认活动范围内无人、无障碍物，料筐已就位。`;
+  if (!window.confirm(message)) return;
   auto.pending = true;
   auto.status = '';
   renderVision();
   try {
     await api.runRobotAction(action);
-    toast(`已提交${name}`);
+    toast(`已提交${label}`);
   } catch (error) {
     auto.status = error.message;
     toast(error.message, 'error');
@@ -1805,6 +1840,7 @@ function bindVisionControls() {
     autoBtn.addEventListener('click', () => runWhiteAction('white_auto'));
     $('#whiteView').addEventListener('click', () => runWhiteAction('white_view'));
     $('#whiteOnce').addEventListener('click', () => runWhiteAction('white_once'));
+    $('#stackSort').addEventListener('click', () => runWhiteAction('white_stack'));
   }
 
   const stopBtn = $('#visionStopBtn');

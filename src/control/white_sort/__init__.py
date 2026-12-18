@@ -15,6 +15,11 @@ def same_target(a, b):
             and math.dist(a['xy_mm'], b['xy_mm']) < 5)
 
 
+def representative_target(samples):
+    """Select the observed point with minimum total distance to the others."""
+    return min(samples, key=lambda a: sum(math.dist(a['xy_mm'], b['xy_mm']) for b in samples))
+
+
 def confirmed_view(data, history):
     """Only publish current, complete boxes confirmed in another recent frame."""
     candidates = []
@@ -28,7 +33,7 @@ def confirmed_view(data, history):
         math.dist(old['xy_mm'], item['xy_mm']) < 5
         for frame in history for old in frame)]
     history[:] = (history + [candidates])[-2:]
-    view = {key: data[key] for key in ('frame_id', 'model', 'outline', 'unreachable',
+    view = {key: data[key] for key in ('stack', 'frame_id', 'model', 'outline', 'unreachable',
                                         'inference_ms', 'error') if key in data}
     # Removal verification still needs every raw obstacle, including clipped boxes.
     view['_obstacles'] = data['detections']
@@ -61,16 +66,21 @@ class Workspace:
         fresh = online and not self.moving and 0 <= now-stamp < 1.6
         data = {k: v for k, v in data.items() if k != "_obstacles"}
         return dict(data if fresh else {}, model=MODEL, fresh=fresh, phase=self.phase,
+                    stack_auto=True,
                     enabled=self.cfg['motion_enabled'], moving=self.moving,
                     age_ms=int(1000*(now-stamp)) if fresh else None)
 
     def watch(self):
+        from .stack import Stack, SceneCheck
+        scene = SceneCheck()
+        stack = Stack()
         detector = None
         previous = None
         history = []
         last = 0
         while True:
             if self.moving or time.monotonic()-self.last_poll > 4:
+                stack = Stack()
                 previous = None
                 history.clear()
                 time.sleep(.2)
@@ -92,6 +102,16 @@ class Workspace:
                     raise ValueError('未取到相机画面')
                 im = cv2.imdecode(np.frombuffer(frame,np.uint8), cv2.IMREAD_COLOR)
                 data = detector.detect(im,seq)
+                try:
+                    data['stack'] = stack.observe(im,data,self.cfg,stamp,detector)
+                    data['stack']['steady'] = scene.update(im,stamp)
+                    self.last_scene = stamp,scene.previous
+                except Exception as exc:
+                    stack = Stack()
+                    data['stack'] = {'ready':False,'reason':str(exc)}
+                if data['stack'].get('blocked') or data['stack'].get('raw') in (2,3,4) or data['stack'].get('layers') in (2,3,4):
+                    for obj in [data]+data['detections']:
+                        obj.update(reachable=False,reason='检测到堆叠，请使用逐层分拣')
                 if not self.moving:
                     if stamp - last > 1.6 or data.get('error'):
                         history.clear()
@@ -99,6 +119,7 @@ class Workspace:
                     self.snapshot = stamp, confirmed_view(data, history)
                 time.sleep(.08)
             except Exception as e:
+                stack = Stack()
                 history.clear()
                 self.snapshot = time.monotonic(), {'error':str(e), 'detections':[]}
                 time.sleep(.6)
@@ -179,14 +200,28 @@ class Workspace:
             ctrl._wait(.08)
         raise ValueError('等待超时，未找到连续三帧稳定且可达的目标')
 
-    def cycle(self, ctrl, item):
+    def cycle(self, ctrl, item, stack_path=None):
+        from .stack import matches
         cls = item['class_id']
-        path = plan(*item['xy_mm'],self.cfg)
+        path = stack_path or plan(*item['xy_mm'],self.cfg)
         if not path or cls not in self.agent.ANY_BINS:
             raise ValueError('抓取或料筐位置无效')
         self.verify(ctrl,self.cfg['observe'],3)
         stamp, current = self.snapshot
-        if time.monotonic()-stamp>1.2 or not same_target(item,current):
+        if stack_path:
+            from .stack import SceneCheck, SceneChanged
+            current_item = current.get('stack',{})
+            scene_stamp,reference = getattr(self,'last_scene',(None,None))
+            if (scene_stamp!=stamp or not current_item.get('steady') or not matches(item,current_item)
+                    or time.monotonic()-stamp>1.6 or not current.get('outline') or current.get('error')):
+                raise SceneChanged()
+            jpeg = self.agent.vision_frame()
+            image = cv2.imdecode(np.frombuffer(jpeg,np.uint8),cv2.IMREAD_COLOR) if jpeg else None
+            if (image is None or image.shape!=(480,640,3) or time.monotonic()-stamp>1.6
+                    or SceneCheck.changed(reference,SceneCheck.thumbnail(image))):
+                raise SceneChanged()
+            self.check(ctrl)
+        elif time.monotonic()-stamp>1.2 or not same_target(item,current):
             raise ValueError('目标已变化，取消抓取')
         self.moving = True
         self.snapshot = 0, {}
@@ -197,10 +232,27 @@ class Workspace:
         self.move(ctrl,high,1450)
         self.move(ctrl,path['above'],1450)
         self.agent.log('白区抓取 xy=%s 目标=%s' % (item['xy_mm'], path['pick']))
-        diagonal = corner_weight(*item['xy_mm'], self.cfg) > .4
-        self.move(ctrl,path['pick'],1350 if diagonal else 900)
-        self.clamp(ctrl,True, gentle=diagonal)
-        self.move(ctrl,path['above'],1200)
+        diagonal = bool(stack_path) or corner_weight(*item['xy_mm'], self.cfg) > .4
+        # Only the calibrated far-right trajectory has a validated lift waypoint.
+        far_right = (path['pick'] == [76, 4, 61, 92, 90] and
+                     path['above'] == [76, 20, 46, 95, 90])
+        self.move(ctrl,path['pick'],1350 if diagonal or far_right else 900)
+        self.clamp(ctrl,True, gentle=diagonal or far_right)
+        if far_right:
+            ctrl._wait(.4)
+            # First 8.5 mm of the lift, with <1 mm lateral travel in FK.
+            self.move(ctrl,[76, 8, 57, 93, 90],900)
+            if not self.agent.DRY_RUN:
+                angle = ctrl._ensure_arm().Arm_serial_servo_read(6)
+                self.agent.log('右上角初提夹爪=%s°' % angle)
+                if angle is None or abs(angle-self.cfg['close']) > 16:
+                    raise ValueError('初提夹爪反馈异常，停止继续抬升')
+        if stack_path and item.get('layers') == 2:
+            # Let the grip settle and lift slowly along the checked trajectory.
+            ctrl._wait(.45)
+            self.move(ctrl,path['above'],2200)
+        else:
+            self.move(ctrl,path['above'],1650 if far_right else 1200)
         if not self.agent.DRY_RUN:
             feedback = ctrl._ensure_arm().Arm_serial_servo_read(6)
             self.agent.log('白区提起后夹爪=%s°' % feedback)
@@ -231,6 +283,9 @@ class Workspace:
                 self.snapshot = 0, {}
                 self.move(ctrl,self.cfg['observe'],2000)
                 return
+            if name == 'white_stack':
+                from .stack import run_stack
+                return run_stack(self,ctrl)
             auto = name == 'white_auto'
             for _ in range(10 if auto else 1):
                 data = self.acquire(ctrl,auto)

@@ -120,7 +120,7 @@ SORT_LABELS = {
     "kitchen": "厨余垃圾",
     "other": "其他垃圾",
 }
-HIDDEN_ACTIONS = {"auto_sort", "white_once", "white_auto", "white_view"}  # 自动分拣模式由「垃圾分拣」页开关控制，不在通用动作清单展示
+HIDDEN_ACTIONS = {"auto_sort", "white_once", "white_stack", "white_auto", "white_view"}  # 自动分拣模式由「垃圾分拣」页开关控制，不在通用动作清单展示
 
 # 可选：若检测器仍回调 Java 后端（:8080/api/v1/vision/detections），把后端的
 # /api/v1/vision/latest 地址填在这里，robot_agent 在缓存为空/过期时会主动拉取，
@@ -389,6 +389,7 @@ class ArmController:
 
     ACTIONS = {
         "white_view": ("白区观察位", "act_white_view", 2),
+        "white_stack": ("逐层分拣", "act_white_stack", 0),
         "white_once": ("白区单次分拣", "act_white_once", 19),
         "white_auto": ("白区连续分拣", "act_white_auto", 0),
         "home": ("归位", "act_home", 1),
@@ -510,6 +511,9 @@ class ArmController:
 
     def act_white_view(self):
         WHITE.run(self, "white_view")
+
+    def act_white_stack(self):
+        WHITE.run(self, "white_stack")
 
     def act_white_once(self):
         WHITE.run(self, "white_once")
@@ -665,7 +669,7 @@ class ArmController:
 
 CTRL = ArmController()
 WHITE = None
-WHITE_ACTIONS = {"white_once", "white_auto", "white_view", "sort_any"}
+WHITE_ACTIONS = {"white_once", "white_stack", "white_auto", "white_view", "sort_any"}
 GESTURE = None
 
 

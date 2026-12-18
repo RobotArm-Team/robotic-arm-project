@@ -62,6 +62,14 @@ def find_mat(image, cfg):
         if good.sum() < 160 or bins < 2:
             raise ValueError('白框边缘遮挡过多')
         if bins < 4:
+            # Check extra support near the ends without fitting to rounded
+            # corners. Require a continuous run, not isolated dark pixels.
+            aligned = (t > .045) & (t < .955) & (abs(points @ coeff[:2] + coeff[2]) < 3)
+            support = np.histogram(t[aligned], bins=48, range=(0,1))[0]
+            if (np.convolve((support >= 10).astype(int), np.ones(16), 'valid').max() == 16
+                    and np.count_nonzero(aligned) >= 320):
+                lines.append(coeff)
+                continue
             if short_edge or np.ptp(t[keep][good]) * np.linalg.norm(v) < 75:
                 raise ValueError('白框边缘遮挡过多')
             short_edge = True

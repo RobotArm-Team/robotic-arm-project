@@ -1793,6 +1793,14 @@ code {
 }
 .mat-legend span:first-child { color: #006b62; }
 .mat-legend span:nth-child(2) { color: #b12c44; }
+.stack-station button[hidden] { display: none; }
+#stackGuide { flex-basis: 100%; }
+.stack-station {
+  display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap;
+  gap:12px; margin:12px 0; padding:14px; border:1px solid #bee5dc;
+  background:#f3fbf9; border-radius:12px;
+}
+.stack-station .hint { margin-top:5px; white-space:normal; }
 .white-target {
   margin-top: 14px;
   padding: 10px 12px;

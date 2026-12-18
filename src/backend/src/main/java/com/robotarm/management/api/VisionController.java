@@ -149,6 +149,9 @@ public class VisionController {
         if (camera.get("white") instanceof Map<?, ?> white) {
             stopDetector();
             boolean fresh = running && Boolean.TRUE.equals(white.get("fresh"));
+            if (fresh && white.get("stack") instanceof Map<?, ?> stack) {
+                result.put("stack", stack);
+            }
             Map<String, Object> frame = new LinkedHashMap<>();
             frame.put("age_ms", white.get("age_ms"));
             frame.put("stale", !fresh);

@@ -503,6 +503,7 @@
             </div>
             <div class="mat-legend">
               <span>青线 · 白区边界</span><span>红色 · 预计不可达</span><span>圆点 · 抓取位置</span>
+              <span>紫色虚线 · 堆叠底块位置</span>
             </div>
           </div>
         </div>
@@ -530,6 +531,13 @@
               </dl>
             </div>
             <div id="whiteTarget" class="white-target">等待白区定位</div>
+            <div class="stack-station">
+              <div><strong id="stackLayers">固定点堆叠</strong>
+                <div class="hint" id="stackDetail" role="status">等待相机画面</div>
+              </div>
+              <button type="button" class="btn primary" id="stackSort" disabled>开启自动逐层分拣</button>
+              <div class="hint" id="stackGuide" role="status">一次开启，自动适应 1–4 层。运行中请勿伸手。</div>
+            </div>
             <ul class="vision-list" id="visionList"></ul>
             <div class="form-footer">
               <button class="btn primary" type="button" id="whiteOnce" disabled>分拣一次</button>
@@ -582,6 +590,7 @@
         <h3>分拣说明</h3>
         <ul class="note-list">
           <li>板端运行 block-full-v3-map32-best。适用边长 29 mm 的积木，以抓取点判断是否在框内，坐标以底座为原点。</li>
+          <li>逐层分拣使用固定取件点。底块中心放在十字向底座方向约 27 mm 处，底边对齐紫框下沿。叠齐后核对层数和顶层类别。</li>
           <li>请清空机械臂活动范围。观察位偏离时点「回到白区观察位」，核对青线和黑框重合后再分拣。红区只识别，不下探。</li>
           <li>单次优先选择靠近画面中心的可达目标。连续模式最多 10 次，等待 25 秒无目标时结束。原位复核不能确认是否入筐。</li>
           <li>投放沿用板上 ANY_BINS 料筐姿态。停止按钮会中止后续指令，已下发的舵机动作可能仍会完成。</li>
