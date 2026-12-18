@@ -15,6 +15,29 @@ def same_target(a, b):
             and math.dist(a['xy_mm'], b['xy_mm']) < 5)
 
 
+def confirmed_view(data, history):
+    """Only publish current, complete boxes confirmed in another recent frame."""
+    candidates = []
+    for item in data['detections']:
+        x, y, w, h = item['bbox_px']
+        if (item['confidence'] >= .65 and 'xy_mm' in item and
+                min(x, y, 640-x-w, 480-y-h) > 2):
+            candidates.append(item)
+    confirmed = [item for item in candidates if any(
+        old['class_id'] == item['class_id'] and
+        math.dist(old['xy_mm'], item['xy_mm']) < 5
+        for frame in history for old in frame)]
+    history[:] = (history + [candidates])[-2:]
+    view = {key: data[key] for key in ('frame_id', 'model', 'outline', 'unreachable',
+                                        'inference_ms', 'error') if key in data}
+    # Removal verification still needs every raw obstacle, including clipped boxes.
+    view['_obstacles'] = data['detections']
+    view['detections'] = confirmed
+    if confirmed:
+        view.update(confirmed[0])
+    return view
+
+
 class Workspace:
     def __init__(self, agent):
         self.agent = agent
@@ -36,6 +59,7 @@ class Workspace:
                     self.worker.start()
         stamp, data = self.snapshot
         fresh = online and not self.moving and 0 <= now-stamp < 1.6
+        data = {k: v for k, v in data.items() if k != "_obstacles"}
         return dict(data if fresh else {}, model=MODEL, fresh=fresh, phase=self.phase,
                     enabled=self.cfg['motion_enabled'], moving=self.moving,
                     age_ms=int(1000*(now-stamp)) if fresh else None)
@@ -43,9 +67,12 @@ class Workspace:
     def watch(self):
         detector = None
         previous = None
+        history = []
+        last = 0
         while True:
             if self.moving or time.monotonic()-self.last_poll > 4:
                 previous = None
+                history.clear()
                 time.sleep(.2)
                 continue
             try:
@@ -66,9 +93,13 @@ class Workspace:
                 im = cv2.imdecode(np.frombuffer(frame,np.uint8), cv2.IMREAD_COLOR)
                 data = detector.detect(im,seq)
                 if not self.moving:
-                    self.snapshot = stamp, data
+                    if stamp - last > 1.6 or data.get('error'):
+                        history.clear()
+                    last = stamp
+                    self.snapshot = stamp, confirmed_view(data, history)
                 time.sleep(.08)
             except Exception as e:
+                history.clear()
                 self.snapshot = time.monotonic(), {'error':str(e), 'detections':[]}
                 time.sleep(.6)
 
@@ -213,7 +244,7 @@ class Workspace:
                     stamp, view = self.snapshot
                     if stamp > start and view.get('outline') and not view.get('error'):
                         frames.add(view['frame_id'])
-                        if any(math.dist(a['xy_mm'],data['xy_mm']) < 18 for a in view['detections']):
+                        if any(math.dist(a['xy_mm'],data['xy_mm']) < 18 for a in view['_obstacles']):
                             raise ValueError('原位置仍有目标，请检查夹爪和投放情况')
                         if len(frames)>=3:
                             break
