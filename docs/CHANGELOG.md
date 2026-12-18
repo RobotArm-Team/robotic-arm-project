@@ -2,6 +2,16 @@
 
 本文件记录本项目自有文件（`src/control`、`src/jupyter` 及我们维护的文档）的修改。
 
+## 2026-12-18
+
+### 检测器默认改为只加载 v3
+
+- 文件：`src/control/tools/dual_model_detector.py`
+- 默认只加载 `block-full-v3-map32-best.pt`，直接采纳其结果，不加载旧模型、不做一致性校验；
+- 新增 `--dual`：需要旧模型兜底与一致性校验时才启用；
+- 回调格式不变，仍按 `robot_agent` 要求的 `detections` 批次发送；
+- 验证：默认模式只出现 primary 的 `model_loaded`，`mode=primary_only`、`consistency=false`；`--dual` 下两个模型都加载，`mode=dual`。
+
 ## 2026-12-17
 
 ### 检测器：双模型一致性校验

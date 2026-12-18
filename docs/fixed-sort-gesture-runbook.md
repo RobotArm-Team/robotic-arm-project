@@ -31,17 +31,24 @@
 .\.venv\Scripts\python.exe src\control\tools\dual_model_detector.py --frame-url http://192.168.137.100:5010/frame --callback-url http://192.168.137.100:5005/vision/detection --preview
 ```
 
-启动成功的标志：
+启动成功的标志（默认只加载 v3）：
 
 ```
 {"detector_event": "model_loaded", "role": "primary", "model": "block-full-v3-map32-best.pt", ...}
-{"detector_event": "model_loaded", "role": "fallback", "model": "block-baseline-v1-best.pt", ...}
-{"detector_event": "started", ...}
+{"detector_event": "started", "mode": "primary_only", "consistency": false, ...}
 ```
 
 启动初期出现 `vision_error ... 10061` 是正常的：5010 只在分拣动作期间启动。保持检测器运行，不要关闭。
 
-检测器默认开启**双模型一致性校验**：
+### 可选：双模型兜底（`--dual`）
+
+默认只用 v3。需要旧模型兜底与一致性校验时加 `--dual`：
+
+```bat
+.\.venv\Scripts\python.exe src\control\tools\dual_model_detector.py --dual --frame-url http://192.168.137.100:5010/frame --callback-url http://192.168.137.100:5005/vision/detection --preview
+```
+
+`--dual` 的行为：
 
 - 主模型置信度 ≥ `--trust-confidence`（默认 0.80）的框直接采纳；
 - 低于该值的框，同一帧再用兜底模型复核，只有同类别且框重叠（IoU≥0.2）才采纳；

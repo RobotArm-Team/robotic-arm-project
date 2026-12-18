@@ -15,6 +15,11 @@
 一致性校验：主模型置信度低于 --trust-confidence 的框，会用兜底模型在同一帧
 复核；只有兜底模型给出同类别且框重叠（IoU≥0.2）时才采纳，否则丢弃该框，
 宁可让机械臂取消分拣，也不按低置信的错误类别投放。
+
+默认只加载 v3 主模型（models/block-full-v3-map32-best.pt）并直接采纳其结果，
+不加载旧模型。加 --dual 才启用旧模型兜底与一致性校验：主模型置信度低于
+--trust-confidence 的框会用兜底模型复核，只有同类别且框重叠（IoU≥0.2）才采纳。
+回调始终按 robot_agent 要求的 detections 批次发送。
 """
 
 from __future__ import annotations
@@ -217,6 +222,11 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="关闭双模型一致性校验（仅调试用）",
     )
+    parser.add_argument(
+        "--dual",
+        action="store_true",
+        help="启用旧模型兜底与一致性校验（默认只加载 v3 主模型）",
+    )
     parser.add_argument("--poll-interval-ms", type=int, default=100)
     parser.add_argument("--timeout-s", type=float, default=3.0)
     parser.add_argument("--preview", action="store_true", help="显示本地预览，Q 退出")
@@ -239,22 +249,24 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     primary, primary_classes = load_model(args.primary_model, "primary")
-    fallback, fallback_classes = load_model(args.fallback_model, "fallback")
-
-    if primary_classes != fallback_classes:
-        emit_event(
-            "class_mismatch",
-            primary=sorted(primary_classes),
-            fallback=sorted(fallback_classes),
-        )
+    fallback = None
+    if args.dual:
+        fallback, fallback_classes = load_model(args.fallback_model, "fallback")
+        if primary_classes != fallback_classes:
+            emit_event(
+                "class_mismatch",
+                primary=sorted(primary_classes),
+                fallback=sorted(fallback_classes),
+            )
 
     emit_event(
         "started",
         primary=args.primary_model.name,
-        fallback=args.fallback_model.name,
+        mode="dual" if args.dual else "primary_only",
+        fallback=None if not args.dual else args.fallback_model.name,
         fallback_after_s=args.fallback_after,
         trust_confidence=args.trust_confidence,
-        consistency=not args.disable_consistency,
+        consistency=args.dual and not args.disable_consistency,
         callback=args.callback_url,
     )
 
@@ -284,7 +296,10 @@ def main() -> int:
             used = "primary" if selected else "none"
             consistency = None
 
-            if primary_candidates:
+            if not args.dual:
+                # 默认只用 v3：直接采纳主模型结果，不加载/不调用兜底模型
+                pass
+            elif primary_candidates:
                 last_primary_seen = now
                 if fallback_on:
                     fallback_on = False
