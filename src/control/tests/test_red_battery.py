@@ -15,3 +15,18 @@ def test_battery_requires_both_icons_and_rim_at_correct_layer():
     assert red_battery_top(image,(3,280,185)) is None
     image[120:208] = 160
     assert red_battery_top(image,profile) is None
+
+
+def test_clipped_red_requires_rim_and_lower_seam():
+    from src.control.white_sort.stack import clipped_battery
+    frame = np.full((480,640,3), 160, np.uint8)
+    top, side = battery_templates()
+    for y, icon in [(0,top[7:]),(92,side)]:
+        frame[y:y+4*len(icon),232:352] = icon.repeat(4,0).repeat(4,1)[:,:,None]
+    frame[190:194,226:370] = 20
+    frame[:72,202:208] = (20,30,130)
+    assert clipped_battery(frame) is None
+    frame[278:282,240:361] = 20
+    assert clipped_battery(frame)[1]['class_id'] == 'hazardous'
+    frame[:72,202:208] = 160
+    assert clipped_battery(frame) is None

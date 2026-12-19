@@ -73,6 +73,7 @@ def find_mat(image, cfg):
             if short_edge or np.ptp(t[keep][good]) * np.linalg.norm(v) < 75:
                 raise ValueError('白框边缘遮挡过多')
             short_edge = True
+            short_side = len(lines)
         lines.append(coeff)
     corners = []
     for i in range(4):
@@ -88,6 +89,18 @@ def find_mat(image, cfg):
     if np.max(np.linalg.norm(corners-ref, axis=1)) > 75:
         raise ValueError('当前画面偏离标定范围')
     mat = Mat(corners, cfg)
+    # Empty mat at [83,126,2,1,90]. Shadow can truncate the near edge
+    # while a stack covers the cross. Require all four measured corners.
+    if short_edge and cfg.get('empty_view_px') and short_side == 2:
+        reference = rectify(cfg['empty_view_px'])
+        # Fit only translation. Keep the calibrated shape when the partial
+        # bottom line is noisy, and reject inconsistent corner displacements.
+        delta = corners-reference
+        shift = np.median(delta,axis=0)
+        if (np.linalg.norm(shift) <= 10 and
+                np.max(np.linalg.norm(delta-shift,axis=1)) < 6 and
+                np.max(np.linalg.norm(delta,axis=1)) < 13):
+            return Mat(reference+shift,cfg)
     if short_edge:
         # Require both arms of the printed centre cross near the projection.
         x, y = np.rint(mat.pixels([[0, 0]])[0]).astype(int)

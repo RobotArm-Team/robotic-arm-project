@@ -1220,7 +1220,8 @@ function renderVision() {
   }
 
   const latest = vision.latest || {};
-  const stackTop = white?.fresh && white.stack?.ready && white.stack?.detection;
+  const redPreview = white?.stack?.detection?.source === 'red_battery' && white.stack.layers === 3;
+  const stackTop = white?.fresh && (white.stack?.ready || redPreview) && white.stack?.detection;
   const rawDetection = stackTop || latest.detection || null;
   const detections = stackTop ? [stackTop] : visionDetections(latest);
   const detection = detections.length ? rawDetection : null;

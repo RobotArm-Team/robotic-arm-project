@@ -1,6 +1,26 @@
 from unittest.mock import patch
 
 
+def test_blue_gap_rejects_printed_line_and_neutral_shadow():
+    from src.control.white_sort.stack import blue_gap
+    frame = np.full((480,640,3), 110, np.uint8)
+    frame[278:282,250:355] = 20
+    assert blue_gap(frame,[277,283]) is None
+    frame[278:282,250:355] = (46,21,12)
+    assert blue_gap(frame,[277,306]) is None
+    assert blue_gap(frame,[306,283,277]) == 283
+
+
+def test_two_layer_rim_beats_short_printed_edge():
+    from src.control.white_sort.stack import tall_profile
+    image = np.full((480,640,3), 70, np.uint8)
+    image[292:,:,0] = 95
+    with patch('src.control.white_sort.stack.cv2.createLineSegmentDetector') as lsd:
+        lsd.return_value.detect.return_value = (np.array([[236,301,360,289],
+                                                         [265,319,320,312]]),)
+        assert 294 < tall_profile(image,2,[])[1] < 296
+
+
 def test_fourth_seam_preferred_over_battery_label():
     from src.control.white_sort.stack import upper_join
     gray = np.full((480,640),100,np.uint8)

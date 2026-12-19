@@ -308,7 +308,12 @@ class Workspace:
                 self.moving = True
                 self.snapshot = 0, {}
                 self.move(ctrl,self.cfg['observe'],2000)
+                if self.cfg.get('empty_view_px') and self.cfg['observe']==[83,124,2,1,90]:
+                    self.move(ctrl,[83,126,2,1,90],900)
                 return
+            if name == 'white_red_once':
+                from .stack import run_stack
+                return run_stack(self,ctrl,red_once=True)
             if name == 'white_stack':
                 from .stack import run_stack
                 return run_stack(self,ctrl)

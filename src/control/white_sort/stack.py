@@ -75,6 +75,18 @@ def cropped_three(gray, im, lines, items):
                 return 3,low,mid
 
 
+def blue_gap(im, lines):
+    """Two nearly parallel edges enclosing the narrow blue rim."""
+    for a in lines:
+        for b in lines:
+            if not 3 < b-a < 9 or not 250 < a < 300:
+                continue
+            strip = im[int(a)-5:int(b)+6,260:340].astype(np.int16)
+            blue = (strip[:,:,0]-strip[:,:,2]>18) & (strip[:,:,1]<40)
+            if blue.any(axis=0).sum()>=65 and blue.mean()<.55:
+                return b
+
+
 def tall_profile(im,n,items):
     """Find the two lower seams and distinguish a cropped face from a top."""
     gray = cv2.cvtColor(im, cv2.COLOR_BGR2GRAY)
@@ -87,7 +99,14 @@ def tall_profile(im,n,items):
             return profile
     seams = []
     near = []
+    long_joins = []
+    fragments = []
     for x,y,u,v in lines.reshape(-1,4):
+        if n == 2 and abs(x-u)>45 and abs(y-v)<.16*abs(x-u):
+            fragments.append((min(x,u),max(x,u),float(y+(295-x)*(v-y)/(u-x))))
+        if (n == 2 and abs(x-u)>95 and abs(y-v)<.16*abs(x-u)
+                and min(x,u)<260 and max(x,u)>330):
+            long_joins.append(float(y+(295-x)*(v-y)/(u-x)))
         if abs(x-u)>50 and abs(y-v)<.18*abs(x-u) and min(x,u)<285 and max(x,u)>254:
             near.append(float(y+(270-x)*(v-y)/(u-x)))
         # At the lower seam the printed label often hides the left half.
@@ -95,6 +114,35 @@ def tall_profile(im,n,items):
         if ((right_segment or (abs(x-u)>48 and min(x,u)<287))
                 and abs(y-v)<.21*abs(x-u) and max(x,u)>277):
             seams.append(float(y+(285-x)*(v-y)/(u-x)))
+    if n == 2 and fragments:
+        gap = blue_gap(im,long_joins)
+        if gap is not None:
+            return 2,gap,None
+        # The short edge of a printed icon below the blue rim can otherwise
+        # displace the estimated base toward the arm when YOLO merges boxes.
+        rim = blue_base_seam(im, None, 295)
+        if rim is not None:
+            aligned = [j for j in long_joins if abs(j-rim)<8]
+            if aligned:
+                return 2,float(np.median(aligned)),None
+            # Require a continuous dark blue strip across the face when
+            # the line detector splits its edges. Use the lower lip.
+            band = im[int(rim)-10:int(rim)+13,260:340].astype(np.int16)
+            blue_strip = (band[:,:,0]-band[:,:,2]>15) & (band[:,:,1]<55)
+            cols = np.flatnonzero(blue_strip.any(axis=0))
+            if len(cols)>=65:
+                lip = int(rim)+12-blue_strip[::-1,cols].argmax(axis=0)
+                if np.ptp(lip)<16 and 1<np.median(lip)-rim<10:
+                    return 2,float(np.median(lip)),None
+            # A broken rim must span both margins with a consistent slope.
+            for l,r,j in fragments:
+                for u,v,k in fragments:
+                    if (225<l<260 and 285<r<315 and -10<u-r<22 and 335<v<390
+                            and abs(j-k)<5 and abs(j-rim)<5 and abs(k-rim)<5):
+                        lips = [z for a,b,z in fragments if b-a>85 and a<295<b
+                                and 3<z-rim<10]
+                        if lips:
+                            return 2,float(np.median(lips)),None
     if n == 2 and 1 <= len(items) <= 2:
         obj = min(items, key=lambda item: item['bbox_px'][1])
         x,y,w,h = obj['bbox_px']
@@ -226,6 +274,40 @@ def apple_match(im):
 @lru_cache(maxsize=1)
 def battery_templates():
     return np.asarray(json.loads(Path(__file__).with_name('red_battery.json').read_text()), np.uint8)
+
+
+def clipped_battery(im):
+    """Recover a cropped top print only with both icons, rim and two seams."""
+    gray = cv2.cvtColor(im, cv2.COLOR_BGR2GRAY)
+    small = cv2.resize(gray[:240,160:440],(70,60),interpolation=cv2.INTER_AREA)
+    top,side = battery_templates()
+    _,a,_,(u,v) = cv2.minMaxLoc(cv2.matchTemplate(small,top[8:],cv2.TM_CCOEFF_NORMED))
+    if v>4 or a<.88:
+        _,a,_,(u,v) = cv2.minMaxLoc(cv2.matchTemplate(small,top[2:],cv2.TM_CCOEFF_NORMED))
+        v += 6
+    _,b,_,(i,j) = cv2.minMaxLoc(cv2.matchTemplate(small,side,cv2.TM_CCOEFF_NORMED))
+    x = 160+4*u
+    if min(a,b)<.88 or v>9 or abs(i-u)>2 or abs(j-v-21)>2 or not 205<=x<=260:
+        return None
+    rim = im[:72,x-35:x-12].astype(np.int16)
+    if ((rim[:,:,2]-rim[:,:,0]>35)&(rim[:,:,2]-rim[:,:,1]>30)).any(axis=1).sum()<50:
+        return None
+    lines = cv2.createLineSegmentDetector().detect(gray)[0]
+    if lines is None:
+        return None
+    cx = x+60
+    rows = [y+(cx-l)*(z-y)/(r-l) for l,y,r,z in lines.reshape(-1,4)
+            if abs(r-l)>65 and abs(z-y)<.16*abs(r-l) and min(l,r)<cx<max(l,r)]
+    upper = [y for y in rows if abs(y-4*j-100)<12]
+    if not upper:
+        return None
+    seam = float(np.median(upper))
+    lower = [y for y in rows if 78<y-seam<98]
+    if not lower:
+        return None
+    return (3,float(np.median(lower)),seam), dict(class_id='hazardous',
+        confidence=round(min(a,b),4),bbox_px=[x-28,0,176,round(seam)],
+        source='red_battery',center_px=[cx,round(seam/2)],reachable=False)
 
 
 def red_battery_top(im, profile):
@@ -407,12 +489,26 @@ class Stack:
             return dict(raw='unknown',layers='unknown',blocked=True,ready=False,
                         reason='取件区有遮挡，请保持区域清空')
         profile = tall_profile(im,n,data['detections']) if data.get('outline') and n!=1 else None
+        clipped = None
+        if n in (3,4) and not self.anchor and (not profile or profile[0]==3):
+            clipped = clipped_battery(im)
+            if clipped:
+                profile = clipped[0]
+                if not data.get('outline'):
+                    data['stack_top'] = clipped[1]
         corroborated = bool(profile and profile[0] == 4 and self.anchor and abs(profile[1]-self.anchor[1]) < 12)
         if self.anchor:
             _, seam, upper, middle = self.anchor
             profile = (4, seam, middle)
         if profile:
             n = profile[0]
+            if n == 2 and profile[1] > 305:
+                rim = blue_base_seam(im, None, 295)
+                if rim is not None and profile[1]-rim > 15:
+                    self.samples.clear()
+                    self.single_points.clear()
+                    return dict(raw=n,layers='unknown',ready=False,blocked=True,
+                                reason='底块图案与蓝色接缝冲突，等待复核')
         if tall and n==1:
             n = 'unknown'
         target = None
@@ -458,6 +554,19 @@ class Stack:
                               and 145<=box[2]<=274 and abs(box[0]+box[2]/2-expected_x)<(48 if n==4 else 40)
                               and abs(box[1]+box[3]-cut)<26]
                 boxes = []
+                if not candidates and n==2 and 250<cut<310:
+                    # The detector returns boxes in 640x480 coordinates even
+                    # for a square crop. Restore both axes before validation.
+                    zoom = im[:380,112:492].copy()
+                    zoom[cut:] = 175
+                    for label,score,(u,v,w,h) in detector.predict(zoom):
+                        box = [112+round(u*380/640),round(v*380/480),
+                               round(w*380/640),round(h*380/480)]
+                        x,y,w,h = box
+                        if (label=='hazardous' and score>=.85 and 140<=w<=195
+                                and 170<=h<=245 and abs(x+w/2-300)<24
+                                and abs(y+h-cut)<14 and 45<=y<=120):
+                            candidates.append((label,score,box))
                 if len(candidates)==1 and (not margin or candidates[0][0]=='kitchen'):
                     target,score,box = candidates[0]
                     if icon>=.88:
@@ -472,7 +581,7 @@ class Stack:
                 if n == 1:
                     point = boxes[0].get('xy_mm')
             if n == 3 and profile and len(boxes) <= 1:
-                battery = red_battery_top(im,profile)
+                battery = clipped[1] if clipped else red_battery_top(im,profile)
                 if battery:
                     data['stack_top'] = battery
                     target = battery['class_id']
@@ -483,8 +592,8 @@ class Stack:
                     reason='等待层数稳定')
         if data.get('stack_top'):
             info['detection'] = data['stack_top']
-        if data.get('error'):
-            return dict(info, reason=data['error'])
+        if data.get('error') or not data.get('outline'):
+            return dict(info, blocked=True, reason=data.get('error') or '等待白框定位')
         if not stable or n=='unknown':
             return info
         if not target or self.samples.count((n,target))<4:
@@ -531,7 +640,8 @@ class Stack:
             if self.anchor:
                 seams.append(self.anchor[2])
             # The camera geometry stays the same after lifting the fourth cube.
-            near_stack = self.anchor or (n == 3 and 305 <= profile[1] <= 325)
+            near_stack = self.anchor or (n == 3 and (305 <= profile[1] <= 325 or
+                         (clipped and 290 <= profile[1] <= 305 and cfg.get('empty_view_px'))))
             residual = check_height(mat,xy,four_projection(cfg) if near_stack else cfg,seams)
             info['projection_error_px'] = residual
             if residual is None or residual > 18:
@@ -577,7 +687,7 @@ class SceneChanged(Exception):
     """Abort only the pending plan before the first servo write."""
 
 
-def run_stack(ws,ctrl):
+def run_stack(ws,ctrl,red_once=False):
     previous = None
     while True:
         ws.verify(ctrl,ws.cfg['observe'],3)
@@ -612,12 +722,17 @@ def run_stack(ws,ctrl):
                                      np.linalg.norm(np.subtract(item['xy_mm'],previous['xy_mm'])) > 8):
                         ws.phase = '等待原堆减少一层，位置或高度异常时暂停'
                     elif count>=5 and stamp-first>=2:
+                        if red_once and (item['layers'] != 3 or item['top'] != 'hazardous'
+                                or hypot(item['xy_mm'][0]-1.6,item['xy_mm'][1]-232.5)>4):
+                            raise ValueError('三层红块测试目标不符')
                         path = trajectory(*item['xy_mm'],item['layers'],ws.cfg)
                         if not path:
                             raise ValueError('顶层轨迹不可达')
                         ws.check(ctrl)
                         try:
                             ws.cycle(ctrl,dict(item,class_id=item['top']),path)
+                            if red_once:
+                                return
                         except SceneChanged:
                             anchor,count = None,0
                             ws.phase = '目标变化，自动重新识别'
