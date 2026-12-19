@@ -1321,7 +1321,7 @@ function renderVision() {
   target.textContent = white?.moving ? white.phase
     : white?.error || (white?.xy_mm
       ? `抓取点 X ${white.xy_mm[0]} · Y ${white.xy_mm[1]} mm　${white.reason || '预计可达'}`
-      : white?.outline?.length ? '等待积木进入白区' : '等待白区定位');
+      : white?.reason || (white?.outline?.length ? '暂无稳定目标' : '等待白区定位'));
   target.classList.toggle('blocked', Boolean(white?.reason || white?.error));
   if (stack?.ready && layers > 1) {
     target.textContent = `堆叠底座 X ${stack.xy_mm[0]} · Y ${stack.xy_mm[1]} mm，先抓第 ${layers} 层`;

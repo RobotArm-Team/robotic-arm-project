@@ -13,9 +13,30 @@ def test_corner_and_class_changes():
 
     for _ in range(4):
         assert frame('other', .393, 0) is None
-        assert frame('recyclable', .697, 0) is None
+        assert frame('recyclable', .697, 0) == (None if _ == 0 else 'recyclable')
+    history.clear()
     assert frame('recyclable', .697, 50) is None
     assert frame('recyclable', .697, 50) == 'recyclable'
     assert frame('other', .393, 50) is None
     assert frame('recyclable', .697, 50) == 'recyclable'
     assert not confirmed_view(dict(detections=[]), history)['detections']
+
+
+def test_top_edge_preview_and_obstacles():
+    history = []
+    block = dict(class_id='recyclable', confidence=.605, bbox_px=[405, 0, 140, 74],
+                 xy_mm=[59.9, 315.3], reachable=True)
+    sliver = dict(class_id='other', confidence=.42, bbox_px=[0, 0, 39, 320],
+                  xy_mm=[52, 305], reachable=False)
+    def frame():
+        return confirmed_view(dict(detections=[dict(block), sliver]), history)
+    assert not frame()['detections']
+    block['confidence'] = .52
+    result = frame()
+    assert len(result['detections']) == 1 and not result['reachable']
+    assert result['_obstacles'][1] == sliver
+    block['confidence'] = .79
+    assert not frame()['reachable']
+    assert frame()['reachable']
+    block.update(reachable=False, reason='blocked')
+    assert frame()['reason'] == 'blocked'

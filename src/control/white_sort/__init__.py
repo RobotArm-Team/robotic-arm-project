@@ -21,17 +21,29 @@ def representative_target(samples):
 
 
 def confirmed_view(data, history):
-    """Only publish current, complete boxes confirmed in another recent frame."""
+    """Use calibrated positions even when the camera cuts off a block."""
     candidates = []
+    confirmed = []
     for item in data['detections']:
         x, y, w, h = item['bbox_px']
-        if (item['confidence'] >= .65 and 'xy_mm' in item and
-                min(x, y, 640-x-w, 480-y-h) > 2):
-            candidates.append(item)
-    confirmed = [item for item in candidates if any(
-        old['class_id'] == item['class_id'] and
-        math.dist(old['xy_mm'], item['xy_mm']) < 5
-        for frame in history for old in frame)]
+        clipped = min(x, y, 640-x-w, 480-y-h) <= 2
+        if 'xy_mm' not in item or item['confidence'] < (.50 if clipped else .65):
+            continue
+        if clipped and (w < 50 or h < 45 or w > 228 or h > 270):
+            continue
+        candidates.append(item)
+        matches = [old for frame in history for old in frame
+                   if old['class_id'] == item['class_id']
+                   and math.dist(old['xy_mm'], item['xy_mm']) < 5]
+        if not matches:
+            continue
+        display = dict(item)
+        if item['confidence'] < .65 or not any(m['confidence'] >= .65 for m in matches):
+            display['reachable'] = False
+            if item.get('reason') in (None, '置信度不足'):
+                display['reason'] = '边缘类别待确认，仅预览'
+        confirmed.append(display)
+    confirmed.sort(key=lambda item: not item['reachable'])
     history[:] = (history + [candidates])[-2:]
     view = {key: data[key] for key in ('stack', 'frame_id', 'model', 'outline', 'unreachable',
                                         'inference_ms', 'error') if key in data}
@@ -40,6 +52,8 @@ def confirmed_view(data, history):
     view['detections'] = confirmed
     if confirmed:
         view.update(confirmed[0])
+    elif data['detections'] and not data.get('error'):
+        view['reason'] = '检测到候选框，等待稳定识别'
     return view
 
 
