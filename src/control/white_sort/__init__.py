@@ -131,7 +131,11 @@ class Workspace:
                 except Exception as exc:
                     stack = Stack()
                     data['stack'] = {'ready':False,'blocked':True,'reason':str(exc)}
-                if data['stack'].get('blocked') or data['stack'].get('raw') in (2,3,4) or data['stack'].get('layers') in (2,3,4):
+                if any(o.get('classification_conflict') for o in data['detections']):
+                    data['stack'].update(ready=False, blocked=True, reason='疑似卫生纸，分类冲突，请复核')
+                    for obj in [data]+data['detections']:
+                        obj.update(reachable=False, reason='疑似卫生纸（其他垃圾），分类冲突，请复核')
+                elif data['stack'].get('blocked') or data['stack'].get('raw') in (2,3,4) or data['stack'].get('layers') in (2,3,4):
                     for obj in [data]+data['detections']:
                         obj.update(reachable=False,reason='检测到堆叠，请使用逐层分拣')
                 if not self.moving:
@@ -167,7 +171,7 @@ class Workspace:
                     break
                 ctrl._wait(.07)
             else:
-                raise ValueError('%d 号舵机反馈 %s°，目标 %d°，已中止' % (i,val,target))
+                raise ValueError('%s · %d 号舵机反馈 %s°，目标 %d°，已中止' % (self.phase or '姿态复核',i,val,target))
 
     def move(self, ctrl, q, ms=1100):
         self.check(ctrl)
@@ -286,10 +290,13 @@ class Workspace:
         dest = list(self.agent.ANY_BINS[cls])
         raised = [dest[0],80,60,50,90]
         self.move(ctrl,raised,1400)
+        self.phase = '下降至%s料筐' % self.agent.SORT_LABELS[cls]
         self.move(ctrl,dest,1300)
         self.clamp(ctrl,False)
+        self.phase = '投放后抬升'
         self.move(ctrl,raised,1250)
         self.move(ctrl,[85,80,60,50,90],1300)
+        self.phase = '返回观察位'
         self.move(ctrl,self.cfg['observe'],1450)
         ctrl._wait(.45)
         self.moving = False

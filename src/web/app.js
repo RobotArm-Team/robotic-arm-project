@@ -1180,7 +1180,7 @@ function drawVisionDetections(detections) {
     const confidence = typeof item.confidence === 'number'
       ? ` ${(item.confidence * 100).toFixed(0)}%`
       : '';
-    const label = `${classLabel(item.class_id)}${confidence}`;
+    const label = `${(item.classification_conflict ? '类别待复核' : classLabel(item.class_id))}${confidence}`;
     const labelHeight = fontSize + 8;
     const labelWidth = ctx.measureText(label).width + 10;
     const labelY = y - labelHeight >= 0 ? y - labelHeight : y;
@@ -1242,7 +1242,7 @@ function renderVision() {
   const classEl = $('#visionClass');
   if (classEl) {
     classEl.textContent = detection
-      ? classLabel(detection.class_id)
+      ? (detection.classification_conflict ? '疑似卫生纸 · 待复核' : classLabel(detection.class_id))
       : latest.stale ? '目标已离开' : '无目标';
   }
   const rawEl = $('#visionRaw');
@@ -1275,7 +1275,7 @@ function renderVision() {
             ? `${(item.confidence * 100).toFixed(1)}%`
             : '—';
           return `<li><span class="vision-dot" style="background:${color}"></span>`
-            + `<span class="vision-list-label">${escapeHtml(classLabel(item.class_id))}</span>`
+            + `<span class="vision-list-label">${escapeHtml((item.classification_conflict ? '类别待复核' : classLabel(item.class_id)))}</span>`
             + `<span class="vision-list-conf">${escapeHtml(item.reason || '')} ${confidence}</span></li>`;
         })
         .join('')

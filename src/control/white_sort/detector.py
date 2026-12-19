@@ -18,6 +18,26 @@ def config():
     return json.loads((HERE/'calibration.json').read_text(encoding='utf-8'))
 
 
+def paper_conflict(image, box):
+    """Check a printed roll icon independently of the YOLO label."""
+    x,y,w,h = box
+    if w < 70 or h < 65:
+        return False
+    tile = cv2.cvtColor(image[y:y+h,x:x+w], cv2.COLOR_BGR2GRAY)
+    tile = cv2.resize(tile, (96,round(96*h/w)), interpolation=cv2.INTER_AREA)
+    template = np.asarray(json.loads((HERE/'paper_icon.json').read_text()),np.uint8)
+    for width in (48, 56, 64, 72):
+        icon = cv2.resize(template,(width,round(width*30/42)))
+        if tile.shape[0] < icon.shape[0]:
+            continue
+        for k in range(4):
+            ref = np.rot90(icon,k)
+            if tile.shape[0] >= ref.shape[0] and cv2.matchTemplate(
+                    tile,ref,cv2.TM_CCOEFF_NORMED).max() >= .76:
+                return True
+    return False
+
+
 class Detector:
     def __init__(self, cfg, weights=None):
         import onnxruntime as ort
@@ -161,6 +181,9 @@ class Detector:
                 item['reason'] = '置信度不足'
             elif not (50 <= w <= 228 and 45 <= h <= 270):
                 item['reason'] = '目标尺寸异常'
+            elif cls != 'other' and paper_conflict(image, box):
+                item['reason'] = '疑似卫生纸（其他垃圾），与模型分类冲突，已暂停抓取'
+                item['classification_conflict'] = True
             elif not plan(*item['xy_mm'],self.cfg,cls):
                 item['reason'] = '超出关节可达范围'
             else:
