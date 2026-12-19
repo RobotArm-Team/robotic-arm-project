@@ -15,7 +15,7 @@ def vertical_axis(mat, cfg):
     f2 = (axes[:,0]@axes[:,0] - axes[:,1]@axes[:,1])/denom
     if not 300**2 < f2 < 2000**2:
         return None
-    f = np.sqrt(f2)
+    f = cfg.get('stack_projection_focal_px', np.sqrt(f2))
     k = np.array([[f,0,320],[0,f,240],[0,0,1.]])
     h = mat.inv / mat.inv[2,2]
     basis = np.linalg.solve(k,h[:,:2])

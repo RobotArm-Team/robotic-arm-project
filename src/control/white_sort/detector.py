@@ -1,5 +1,7 @@
 """On-board inference and display geometry. No motor imports or control calls."""
 import json
+import base64
+from functools import lru_cache
 import time
 from pathlib import Path
 
@@ -10,6 +12,50 @@ from .geometry import find_mat
 from .kinematics import plan
 
 HERE = Path(__file__).resolve().parent
+
+
+@lru_cache(maxsize=1)
+def paper_template():
+    return np.frombuffer(base64.b64decode((HERE/'paper_roll.b64').read_bytes()),
+                         dtype=np.uint8).reshape(24,32)
+
+
+@lru_cache(maxsize=1)
+def paper_variants():
+    variants = []
+    for angle in range(-9, 10, 3):
+        rotated = cv2.warpAffine(paper_template(), cv2.getRotationMatrix2D((16,12), angle, 1),
+                                 (32,24), borderMode=cv2.BORDER_REPLICATE)
+        for width in range(29,35):
+            variants.append(cv2.resize(rotated, (width, round(width*.76))))
+    return variants
+
+
+def paper_evidence(image):
+    """Single stack station only. Return a yellow seam and independent icon score."""
+    hue, sat, val = cv2.split(cv2.cvtColor(image, cv2.COLOR_BGR2HSV))
+    yellow = (hue >= 15) & (hue <= 35) & (sat > 85) & (val > 80)
+    if yellow[225:320,205:405].sum() < 150:
+        return False, 0., None
+    gray = cv2.cvtColor(image[120:320,168:424], cv2.COLOR_BGR2GRAY)
+    small = cv2.resize(gray, (64,50), interpolation=cv2.INTER_AREA)
+    best = (0., None)
+    for template in paper_variants():
+        _, score, _, (u,v) = cv2.minMaxLoc(cv2.matchTemplate(small, template, cv2.TM_CCOEFF_NORMED))
+        x,y,w = 168+4*u,120+4*v,4*template.shape[1]
+        if score > best[0]:
+            best = score, [x-6,y-7,w+12,round(w*1.5)]
+    score, box = best
+    seam = np.count_nonzero(yellow[225:320,205:405].sum(axis=1) >= 55) >= 3
+    if not box or not seam:
+        return seam, 0., None
+    x,y,w,h = box
+    band = yellow[y+int(h*.49):y+int(h*.65),x+6:x+w-6]
+    if score < .78 or np.count_nonzero(band.mean(axis=1) > .45) < 3:
+        return seam, score, None
+    return True, score, box
+
+
 MODEL = 'block-full-v3-map32-best'
 LABELS = ('recyclable', 'hazardous', 'kitchen', 'other')
 
@@ -139,10 +185,24 @@ class Detector:
         except ValueError as exc:
             mat = None
             result['error'] = str(exc)
-        for cls, score, box in self.edge_predictions(image):
+        predictions = self.edge_predictions(image)
+        seam, similarity, paper = paper_evidence(image)
+        original = None
+        if paper and len(predictions) <= 1:
+            if predictions:
+                original, _, (px,py,pw,ph) = predictions[0]
+                if abs(px+pw/2-paper[0]-paper[2]/2)>20 or abs(py-paper[1])>24 or not 140<=ph<=220:
+                    paper = None
+            if paper:
+                predictions = [('other', round(similarity,4), paper)]
+        else:
+            paper = None
+        for cls, score, box in predictions:
             x,y,w,h = box
             item = dict(class_id=cls, confidence=score, bbox_px=box, center_px=[x+w//2,y+h//2],
                         frame_id=str(seq), reachable=False)
+            if paper:
+                item.update(model_class_id=original, source='paper_roll')
             result['detections'].append(item)
             if mat is None:
                 item['reason'] = result['error']
@@ -157,6 +217,8 @@ class Detector:
             item['xy_mm'] = [round(xx,1),round(yy+self.cfg['center_y'],1)]
             if max(abs(xx),abs(yy)) > mat.half + 1e-5:
                 item['reason'] = '中心在白框外'
+            elif seam and not paper and abs(x+w/2-305)<65 and 120<=y<=230 and cls!='other':
+                item['reason'] = '黄色边缘与分类冲突，请确认顶面图案'
             elif score < .55:
                 item['reason'] = '置信度不足'
             elif not (50 <= w <= 228 and 45 <= h <= 270):
@@ -177,4 +239,6 @@ class Detector:
         result['inference_ms'] = round((time.monotonic()-started)*1000)
         if items:
             result.update(items[0])
+        elif seam and mat is not None:
+            result['error'] = '检测到黄色边缘，卷纸图案待确认'
         return result

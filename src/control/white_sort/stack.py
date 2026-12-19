@@ -32,12 +32,59 @@ def trajectory(x, y, n, cfg):
     return dict(pick=pick,above=above)
 
 
+def blue_base_seam(im, upper, center=295):
+    """Check both label margins for a transition to a blue bottom face."""
+    blue = im[:, :, 0].astype(float) - im[:, :, 2]
+    rows = []
+    for start in (center-50, center+35):
+        signal = np.median(blue[245:305, start:start+20], axis=1)
+        candidates = np.flatnonzero((signal[:-12] < 10) &
+                                     (signal[12:] >= 16) &
+                                     (signal[12:] - signal[:-12] >= 13))
+        if not len(candidates) or np.ptp(candidates) > 16:
+            return None
+        rows.append(float(np.median(candidates)) + 251)
+    seam = sum(rows)/2
+    if 0 <= rows[0]-rows[1] <= 15 and (upper is None or 75 < seam-upper < 99):
+        return seam
+
+
+def cropped_three(gray, im, lines, items):
+    """Disambiguate a bright cropped top from a fourth vertical face."""
+    for obj in items:
+        x,y,w,h = obj['bbox_px']
+        cx = int(x+w/2)
+        if y > 5 or not 165 <= w <= 220 or abs(cx-285) >= 40:
+            continue
+        band = gray[:,cx-55:cx+55].astype(float)
+        if np.median(band[5:55]) < 145 or np.median(band[100:160]) > 110:
+            continue
+        drops = band[55:96] - band[63:104]
+        edge = np.argmax(drops,axis=0)+59
+        if np.sum((drops.max(axis=0)>50) & (abs(edge-np.median(edge))<10)) < 75:
+            continue
+        joins = []
+        for a,b,c,d in lines.reshape(-1,4):
+            if abs(a-c)>75 and min(a,c)<cx<max(a,c) and abs(b-d)<.2*abs(a-c):
+                joins.append(float(b+(cx-a)*(d-b)/(c-a)))
+        upper = [r for r in joins if 175<r<202 and 98<r-np.median(edge)<122]
+        if upper:
+            mid = float(np.median(upper))
+            low = blue_base_seam(im,mid,cx)
+            if low is not None and any(abs(r-low)<6 for r in joins):
+                return 3,low,mid
+
+
 def tall_profile(im,n,items):
     """Find the two lower seams and distinguish a cropped face from a top."""
     gray = cv2.cvtColor(im, cv2.COLOR_BGR2GRAY)
     lines = cv2.createLineSegmentDetector().detect(gray)[0]
     if lines is None:
         return None
+    if n == 4:
+        profile = cropped_three(gray, im, lines, items)
+        if profile:
+            return profile
     seams = []
     near = []
     for x,y,u,v in lines.reshape(-1,4):
@@ -48,6 +95,32 @@ def tall_profile(im,n,items):
         if ((right_segment or (abs(x-u)>48 and min(x,u)<287))
                 and abs(y-v)<.21*abs(x-u) and max(x,u)>277):
             seams.append(float(y+(285-x)*(v-y)/(u-x)))
+    if n == 2 and 1 <= len(items) <= 2:
+        obj = min(items, key=lambda item: item['bbox_px'][1])
+        x,y,w,h = obj['bbox_px']
+        center = int(x+w/2)
+        if (obj['confidence'] >= .70 and 145 <= w <= 210 and
+                40 <= y <= 125 and abs(center-285) < 40):
+            seam = blue_base_seam(im, None, center)
+            if seam is not None and abs(y+h-seam) < 12:
+                if len(items) == 1:
+                    return 2,seam,None
+                bottom = max(items, key=lambda item: item['bbox_px'][1])
+                bx,by,bw,bh = bottom['bbox_px']
+                if (bottom['class_id'] == 'recyclable' and abs(bx+bw/2-center)<20
+                        and abs(by-seam)<22 and abs(by+bh-seam-68)<20):
+                    return 2,seam,None
+    if n == 3:
+        for obj in items:
+            x,y,w,h = obj['bbox_px']
+            joins = [a for a in seams if 175 < a < 205 and abs(a-y-h)<23]
+            if (joins and y<10 and 155<w<220 and abs(x+w/2-285)<20
+                    and obj['confidence'] >= .70):
+                # Use the lower lip of the dark gap between the two faces.
+                upper = max(joins)
+                lower = blue_base_seam(im, upper)
+                if lower is not None:
+                    return 3,lower,upper
     # A dark coloured top can touch the image border at three layers.
     # Require the visible top plane, its front edge, the seam below it
     # and a second box ending at the base. Never use darkness alone.
@@ -134,11 +207,76 @@ def apple_feature():
     return np.asarray(json.loads(path.read_text(encoding='utf8')),np.uint8)
 
 
+def four_projection(cfg):
+    # Effective focal length from two 29 mm triple stacks at the fixed station.
+    # Applies only to checking height, never to arm coordinates or lift.
+    if cfg['cube'] == 29 and cfg['corners'] == [[76,38],[536,16],[642,437],[2,462]]:
+        return dict(cfg, stack_projection_focal_px=1123.)
+    return cfg
+
+
 def apple_match(im):
     """Compare only the icon on the exposed fourth face, independent of YOLO."""
     gray = cv2.cvtColor(im[:135,105:420],cv2.COLOR_BGR2GRAY)
     small = cv2.resize(gray,(105,45),interpolation=cv2.INTER_AREA)
-    return float(cv2.matchTemplate(small,apple_feature(),cv2.TM_CCOEFF_NORMED).max())
+    templates = (apple_feature(), cv2.resize(apple_feature(),(42,24)))
+    return max(float(cv2.matchTemplate(small,t,cv2.TM_CCOEFF_NORMED).max()) for t in templates)
+
+
+@lru_cache(maxsize=1)
+def battery_templates():
+    return np.asarray(json.loads(Path(__file__).with_name('red_battery.json').read_text()), np.uint8)
+
+
+def red_battery_top(im, profile):
+    """Confirm the two visible icons and red rim at the three-layer station."""
+    if not profile or profile[0] != 3 or not 205 <= profile[2] <= 235:
+        return None
+    gray = cv2.cvtColor(im[:240,160:440], cv2.COLOR_BGR2GRAY)
+    small = cv2.resize(gray,(70,60),interpolation=cv2.INTER_AREA)
+    hits = []
+    for template in battery_templates():
+        _,score,_,(u,v) = cv2.minMaxLoc(cv2.matchTemplate(small,template,cv2.TM_CCOEFF_NORMED))
+        if score < .88:
+            return None
+        hits.append((160+4*u,4*v,score))
+    (x,y,a),(xx,yy,b) = hits
+    if (not 205 <= x <= 260 or y > 16 or abs(xx-x)>8 or
+            abs(yy-y-116)>8 or abs(yy+100-profile[2])>12):
+        return None
+    rim = im[y:y+92,x-35:x-12].astype(np.int16)
+    red = (rim[:,:,2]-rim[:,:,0]>35) & (rim[:,:,2]-rim[:,:,1]>30)
+    if red.any(axis=1).sum() < 60:
+        return None
+    return dict(class_id='hazardous',confidence=round(min(a,b),4),
+                bbox_px=[x-28,y,176,round(profile[2])-y],source='red_battery',
+                center_px=[x+60,round((y+profile[2])/2)],reachable=False)
+
+
+def upper_join(gray, cx, middle, peak):
+    """Prefer a full-width seam over short horizontal edges on a label."""
+    if middle >= 150:
+        strip = gray[middle-135:middle-83,cx-70:cx+50].astype(float)
+        contrast = np.minimum(strip[:-20],strip[20:]) - strip[10:-10]
+        support = (contrast > 12).sum(axis=1)
+        if support.max() >= 90:
+            rows = np.flatnonzero(support >= .95*support.max())
+            if np.ptp(rows) < 12:
+                return middle-125+int(np.median(rows))
+    lines = cv2.createLineSegmentDetector().detect(gray)[0]
+    if lines is None:
+        return peak
+    edges = []
+    for x,y,u,v in lines.reshape(-1,4):
+        if (abs(x-u) >= 125 and abs(y-v) < .15*abs(x-u)
+                and min(x,u)<cx-65 and max(x,u)>cx+30):
+            row = y+(cx-x)*(v-y)/(u-x)
+            if 95 <= middle-row <= 123 and row >= 65:
+                edges.append(row)
+    if not edges:
+        return peak
+    edge = int(round(max(edges)))
+    return edge
 
 
 def stack_anchor(im, items):
@@ -163,13 +301,17 @@ def stack_anchor(im, items):
     chains = [(a,b,c) for a in peaks for b in peaks if 68 <= b-a <= 119
               for c in peaks if 61 <= c-b <= 106 and 210 <= c <= 390
               and abs((b-a)-(c-b)) <= 25 and a >= 65]
-    if not chains or min(y for x,y,w,h in boxes) > 35:
+    if not chains:
+        return None
+    if min(y for x,y,w,h in boxes) > 35 and not (
+            abs(cx-285)<35 and apple_match(im) >= .88):
         return None
     # A cropped fourth front face must fill the upper part of this column.
     if np.mean(gray[15:65,cx-42:cx+42] < 145) < .75:
         return None
     a,b,c = max(chains,key=lambda t: sum(min(60,strength[k-3]) for k in t)
                 - abs(t[2]-t[1]-82)-abs(t[1]-t[0]-95))
+    a = upper_join(gray,cx,b,a)
     # Measure both sides above the lowest seam, away from the shadow.
     strip = gray[c-35:c-10,cx-135 if cx>=135 else 0:cx+136]
     left = max(0,cx-135)
@@ -232,10 +374,14 @@ class Stack:
         if seam is not None:
             info['seam_px'] = [cx,seam]
             from .height_projection import seam_base, check_height
-            preview = seam_base(mat,[cx,seam],cfg)
+            projection = four_projection(cfg)
+            preview = seam_base(mat,[cx,seam],projection)
             if preview is not None:
                 info['preview_xy'] = preview
-                info['preview_error'] = check_height(mat,preview,cfg,[seam,middle,upper])
+                info['preview_error'] = check_height(mat,preview,projection,[seam,middle,upper])
+                if info['preview_error'] is not None and info['preview_error'] > 18:
+                    info.update(ready=False, blocked=True,
+                                reason='四层接缝与标定高度不符，仅预览')
                 if info.get('ready') and hypot(preview[0]-info['xy_mm'][0],
                                                preview[1]-info['xy_mm'][1]) > 6:
                     info.update(ready=False,blocked=True,reason='底座与接缝定位不一致，仅预览')
@@ -249,6 +395,7 @@ class Stack:
             self.single_points.clear()
         self.last = stamp
         n = estimate(im)
+        initial_layers = n
         gray = cv2.cvtColor(im,cv2.COLOR_BGR2GRAY)
         # Reject side occlusions even when the object itself is stationary.
         obstructed = any(np.mean(gray[60:310,x:x+55]<140)>.25 for x in (60,420))
@@ -293,14 +440,25 @@ class Stack:
                 # upper face using the measured third/second seam.
                 cut = self.anchor[2] if self.anchor else int(round(profile[2]-86 if n==4 else bottom))
                 crop = im.copy()
-                crop[cut:] = 175
                 icon = apple_match(im) if n==4 else 0
-                candidates = [(label,score,box) for label,score,box in detector.predict(crop)
+                # Include a narrow margin under the seam, keeping the box
+                # validation relative to the measured face, not the margin.
+                margin = 26 if n == 4 and self.anchor and icon >= .88 else 0
+                shift = dx if margin else 0
+                if shift:
+                    crop = cv2.warpAffine(crop,np.float32([[1,0,shift],[0,1,0]]),(640,480),
+                                          borderValue=(190,190,190))
+                crop[cut+margin:] = 175
+                expected_x = 285 if n==2 else 267
+                if n == 3 and initial_layers == 4 and not self.anchor:
+                    expected_x = 285
+                candidates = [(label,score,box) for label,score,raw_box in detector.predict(crop)
+                              for box in [[raw_box[0]-shift,*raw_box[1:]]]
                               if (score>=.70 or icon>=.88) and box[1]<={2:125,3:30,4:6}[n]
-                              and 145<=box[2]<=274 and abs(box[0]+box[2]/2-(285 if n==2 else 267))<(48 if n==4 else 40)
+                              and 145<=box[2]<=274 and abs(box[0]+box[2]/2-expected_x)<(48 if n==4 else 40)
                               and abs(box[1]+box[3]-cut)<26]
                 boxes = []
-                if len(candidates)==1:
+                if len(candidates)==1 and (not margin or candidates[0][0]=='kitchen'):
                     target,score,box = candidates[0]
                     if icon>=.88:
                         target,score = 'kitchen',round(icon,4)
@@ -313,6 +471,11 @@ class Stack:
                 target = boxes[0]['class_id']
                 if n == 1:
                     point = boxes[0].get('xy_mm')
+            if n == 3 and profile and len(boxes) <= 1:
+                battery = red_battery_top(im,profile)
+                if battery:
+                    data['stack_top'] = battery
+                    target = battery['class_id']
         self.single_points.append(point)
         self.samples.append((n,target))
         stable = len(self.samples)==5 and sum(a==n for a,_ in self.samples)>=4
@@ -367,7 +530,9 @@ class Stack:
                 seams.append(profile[2])
             if self.anchor:
                 seams.append(self.anchor[2])
-            residual = check_height(mat,xy,cfg,seams)
+            # The camera geometry stays the same after lifting the fourth cube.
+            near_stack = self.anchor or (n == 3 and 305 <= profile[1] <= 325)
+            residual = check_height(mat,xy,four_projection(cfg) if near_stack else cfg,seams)
             info['projection_error_px'] = residual
             if residual is None or residual > 18:
                 return dict(info, blocked=True, reason='接缝与底座透视不符，仅预览')

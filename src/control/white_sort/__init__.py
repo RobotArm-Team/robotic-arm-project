@@ -291,6 +291,9 @@ class Workspace:
         self.move(ctrl,raised,1250)
         self.move(ctrl,[85,80,60,50,90],1300)
         self.move(ctrl,self.cfg['observe'],1450)
+        if stack_path and self.cfg['observe'] == [83,124,2,1,90]:
+            # Approach the stack view from below to take up shoulder backlash.
+            self.move(ctrl,[83,126,2,1,90],900)
         ctrl._wait(.45)
         self.moving = False
 
