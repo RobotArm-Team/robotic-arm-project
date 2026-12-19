@@ -197,3 +197,18 @@ def test_stack_votes_and_disagreement():
     assert matches(a,a)
     for change in [dict(layers=1),dict(top='kitchen'),dict(xy_mm=[5,238]),dict(ready=False)]:
         assert not matches(a,dict(a,**change))
+
+
+def test_seam_tracking_ignores_shadow_and_moves_with_stack():
+    from src.control.white_sort.stack import stack_anchor
+    for x in (160, 285, 435):
+        im = np.full((480,640,3),210,np.uint8)
+        for start, end, value in [(0,120,40),(120,215,95),(215,300,45),(300,371,100)]:
+            im[start:end,x-70:x+70] = value
+        im[371:,x-70:x+70] = 89
+        items = [dict(confidence=.82,bbox_px=[x-70,0,140,120])]
+        cx, row, upper, middle = stack_anchor(im,items)
+        assert abs(cx-x)<3 and abs(row-300)<5
+        assert abs(upper-120)<5 and abs(middle-215)<5
+        im[:371,x-70:x+70] = 60
+        assert stack_anchor(im,items) is None

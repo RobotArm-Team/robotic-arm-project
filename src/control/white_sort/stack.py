@@ -1,4 +1,4 @@
-"""Fixed station only. The table plane, never the apparent upper box, defines XY."""
+"""Track a single stack relative to its lower seam. The table plane, never the apparent upper box, defines XY."""
 from collections import deque
 from pathlib import Path
 from functools import lru_cache
@@ -141,13 +141,101 @@ def apple_match(im):
     return float(cv2.matchTemplate(small,apple_feature(),cv2.TM_CCOEFF_NORMED).max())
 
 
+def stack_anchor(im, items):
+    """Find the lower seam from a vertical column of faces, independent of the cross."""
+    boxes = [o['bbox_px'] for o in items if o['confidence'] >= .50 and
+             85 <= o['bbox_px'][2] <= 270 and o['bbox_px'][3] >= 55]
+    if not boxes:
+        return None
+    centers = [x+w/2 for x,y,w,h in boxes]
+    if max(centers)-min(centers) > 82:
+        return None
+    cx = int(np.median(centers))
+    if not 85 <= cx <= 555:
+        return None
+    gray = cv2.cvtColor(im, cv2.COLOR_BGR2GRAY)
+    # Search for repeated horizontal boundaries across the face. A cast
+    # shadow below the base has no repeated seams.
+    band = im[:,cx-48:cx+48].astype(np.int16)
+    strength = np.median(np.max(np.abs(band[6:]-band[:-6]),axis=2),axis=1)
+    peaks = [j+3 for j in range(45,407) if strength[j] >= 16 and
+             strength[j] == strength[j-10:j+11].max()]
+    chains = [(a,b,c) for a in peaks for b in peaks if 68 <= b-a <= 119
+              for c in peaks if 61 <= c-b <= 106 and 210 <= c <= 390
+              and abs((b-a)-(c-b)) <= 25 and a >= 65]
+    if not chains or min(y for x,y,w,h in boxes) > 35:
+        return None
+    # A cropped fourth front face must fill the upper part of this column.
+    if np.mean(gray[15:65,cx-42:cx+42] < 145) < .75:
+        return None
+    a,b,c = max(chains,key=lambda t: sum(min(60,strength[k-3]) for k in t)
+                - abs(t[2]-t[1]-82)-abs(t[1]-t[0]-95))
+    # Measure both sides above the lowest seam, away from the shadow.
+    strip = gray[c-35:c-10,cx-135 if cx>=135 else 0:cx+136]
+    left = max(0,cx-135)
+    mask = np.median(strip,axis=0) < 145
+    cols = np.flatnonzero(mask)+left
+    if len(cols)<75 or not 90 <= cols[-1]-cols[0] <= 220:
+        return None
+    return int((cols[0]+cols[-1])//2), c, a, b
+
+
 class Stack:
     def __init__(self):
         self.samples = deque(maxlen=5)
         self.single_points = deque(maxlen=5)
+        self.offset = 0
+        self.anchor = None
         self.last = 0
 
     def observe(self, im, data, cfg, stamp, detector=None):
+        anchor = stack_anchor(im, data['detections']) if data.get('outline') else None
+        if (anchor is None) != (self.anchor is None) or (anchor and
+                hypot(anchor[0]-self.anchor[0], anchor[1]-self.anchor[1]) > 12):
+            self.samples.clear()
+            self.single_points.clear()
+        self.anchor = anchor
+        if not anchor:
+            # Recenter off-axis stacks even when a seam is hidden by a label.
+            boxes = [o['bbox_px'] for o in data['detections'] if o['confidence'] >= .5
+                     and 85 <= o['bbox_px'][2] <= 270]
+            centers = [x+w/2 for x,y,w,h in boxes]
+            if (not data.get('outline') or not centers or max(centers)-min(centers)>75
+                    or min(y for x,y,w,h in boxes)>125
+                    or max(y+h for x,y,w,h in boxes)-min(y for x,y,w,h in boxes)<260
+                    or abs(np.median(centers)-285)<35):
+                if self.offset:
+                    self.samples.clear()
+                    self.single_points.clear()
+                    self.offset = 0
+                return self._observe(im,data,cfg,stamp,detector)
+            cx = int(np.median(centers))
+            seam = None
+        else:
+            cx, seam, upper, middle = anchor
+        # Never pass a translated image to the table-plane calibration.
+        mat = find_mat(im,cfg)
+        dx = cx-285
+        if abs(dx-self.offset)>12:
+            self.samples.clear()
+            self.single_points.clear()
+        self.offset = dx
+        local = cv2.warpAffine(im,np.float32([[1,0,-dx],[0,1,0]]),(640,480),
+                               borderValue=(190,190,190))
+        shifted = dict(data, detections=[dict(o,bbox_px=[o['bbox_px'][0]-dx,
+                       *o['bbox_px'][1:]]) for o in data['detections']])
+        info = self._observe(local,shifted,cfg,stamp,detector,mat,dx)
+        if info.get('detection'):
+            obj = info['detection']
+            obj['bbox_px'][0] += dx
+            obj['center_px'][0] += dx
+        if seam is not None:
+            info['seam_px'] = [cx,seam]
+        if abs(dx) >= 35 and (anchor or info.get('raw') != 1):
+            info.update(ready=False, blocked=True, reason='已跟踪偏移目标，抓取位置待标定，仅预览')
+        return info
+
+    def _observe(self, im, data, cfg, stamp, detector, mat=None, dx=0):
         if stamp-self.last > 1.6:
             self.samples.clear()
             self.single_points.clear()
@@ -164,6 +252,10 @@ class Stack:
             return dict(raw='unknown',layers='unknown',blocked=True,ready=False,
                         reason='取件区有遮挡，请保持区域清空')
         profile = tall_profile(im,n,data['detections']) if data.get('outline') and n!=1 else None
+        corroborated = bool(profile and profile[0] == 4 and self.anchor and abs(profile[1]-self.anchor[1]) < 12)
+        if self.anchor:
+            _, seam, upper, middle = self.anchor
+            profile = (4, seam, middle)
         if profile:
             n = profile[0]
         if tall and n==1:
@@ -191,7 +283,7 @@ class Stack:
             if profile and n in (2,3,4) and detector is not None and (n==4 or len(boxes)!=1):
                 # The full-frame detector can merge two faces. Isolate the
                 # upper face using the measured third/second seam.
-                cut = int(round(profile[2]-86 if n==4 else bottom))
+                cut = self.anchor[2] if self.anchor else int(round(profile[2]-86 if n==4 else bottom))
                 crop = im.copy()
                 crop[cut:] = 175
                 icon = apple_match(im) if n==4 else 0
@@ -217,7 +309,7 @@ class Stack:
         self.samples.append((n,target))
         stable = len(self.samples)==5 and sum(a==n for a,_ in self.samples)>=4
         info = dict(raw=n, layers=n if stable else 'unknown', ready=False, blocked=bool(tall),
-                    reason='等待固定点层数稳定')
+                    reason='等待层数稳定')
         if data.get('stack_top'):
             info['detection'] = data['stack_top']
         if data.get('error'):
@@ -236,8 +328,9 @@ class Stack:
             xy = np.median(points, axis=0).round(1).tolist()
             ok = bool(trajectory(*xy,1,cfg))
             return dict(info,top=target,xy_mm=xy,ready=ok,
-                        reason='' if ok else '单层积木偏离固定取件点')
-        mat = find_mat(im,cfg)
+                        reason='' if ok else '单层位置超出逐层抓取范围')
+        if mat is None:
+            mat = find_mat(im,cfg)
         # Estimate the base from the lower front contact line, excluding shadows.
         gray = im.astype(float).mean(axis=2)
         grad = np.abs(gray[322:362,248:323]-gray[319:359,248:323])
@@ -256,11 +349,15 @@ class Stack:
         else:
             row = 321+float(np.median(edges[valid]))
             col = 286
-        x,y = mat.world([[col,row]])[0]
+        x,y = mat.world([[col+dx,row]])[0]
         xy = [round(float(x),1), round(float(y)+cfg['center_y']+cfg['cube']/2,1)]
+        if self.anchor and not corroborated:
+            return dict(info, top=target, reason="接缝推测层数，等待独立确认，仅预览")
+        if self.anchor and not 244 <= self.anchor[1] <= 325:
+            return dict(info, top=target, reason='接缝超出已标定深度，仅预览')
         path = trajectory(*xy,n,cfg)
         return dict(info, top=target, xy_mm=xy, ready=bool(path),
-                    reason='' if path else '请对齐固定取件点')
+                    reason='' if path else '底座超出已验证的抓取范围，仅预览')
 
 
 def matches(a,b):

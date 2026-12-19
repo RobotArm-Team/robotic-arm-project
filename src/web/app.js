@@ -1140,15 +1140,11 @@ function drawVisionDetections(detections) {
       ctx.setLineDash([7,5]);
       ctx.stroke();
     }
-    if (white.stack && !white.moving) {
-      // Projected 29 mm footprint at (0,238) in the fixed 640x480 view.
-      polygon([[225,244],[339,237],[348,336],[227,342]]);
-      ctx.setLineDash([8,5]);
-      ctx.strokeStyle = '#39266e';
-      ctx.lineWidth = 5;
-      ctx.stroke();
-      ctx.strokeStyle = '#f2dcff';
-      ctx.lineWidth = 2.5;
+    if (white.stack?.seam_px && !white.moving) {
+      const [x, y] = white.stack.seam_px;
+      polygon([[x-35,y],[x+35,y]]);
+      ctx.strokeStyle = '#a855f7';
+      ctx.lineWidth = 3;
       ctx.stroke();
     }
     ctx.restore();
@@ -1299,12 +1295,12 @@ function renderVision() {
   $('#whiteView').disabled = !enabled;
   const stack = white?.fresh ? white.stack : null;
   const layers = Number.isInteger(stack?.layers) ? stack.layers : null;
-  $('#stackLayers').textContent = '固定点堆叠 · ' + (layers ? layers + ' 层' : '待确认');
+  $('#stackLayers').textContent = '堆叠识别 · ' + (layers ? layers + ' 层' : '待确认');
   $('#stackDetail').textContent = robot?.action === 'white_stack'
     ? (white?.phase || '逐层分拣中')
     : stack?.ready ? '顶层 · ' + classLabel(stack.top) + (stack.detection?.source === 'apple_icon' ? '（苹果核图案匹配）' : '') + '，从上往下分拣'
     : stack?.blocked && !layers ? stack.reason || '等待确认堆叠高度'
-    : stack && !layers ? '层数待确认，请将底块对齐紫色虚线框，逐层叠齐'
+    : stack && !layers ? stack.reason || '正在寻找积木接缝，请保持积木叠齐、静止'
     : stack?.reason || (running ? '等待板端层数识别' : '开启相机后识别 1–4 层');
   $('#stackSort').disabled = !(enabled && stack?.ready && state.autoRefresh);
   const sortingStack = robot?.action === 'white_stack';
@@ -1378,10 +1374,10 @@ async function runWhiteAction(action) {
     $('#visionStopBtn').click();
     return;
   }
-  const name = {white_stack:'固定点逐层分拣（仅限 29 mm 积木，请确认层数、顶层类别和固定位置正确）',white_auto:'连续分拣',white_once:'单次分拣',white_view:'返回观察位'}[action];
+  const name = {white_stack:'逐层分拣（仅限 29 mm 积木，请确认层数、顶层类别和底座位置正确）',white_auto:'连续分拣',white_once:'单次分拣',white_view:'返回观察位'}[action];
   const label = name;
   const message = action === 'white_stack'
-    ? '开启后将按最新层数自动抓取，无需再次确认。请确认固定点使用 29 mm 积木、料筐就位、人员已离开活动范围。运行中请勿伸手。'
+    ? '开启后将按最新层数自动抓取，无需再次确认。请确认使用 29 mm 积木、料筐就位、人员已离开活动范围。运行中请勿伸手。'
     : `${label}会让机械臂移动。请确认活动范围内无人、无障碍物，料筐已就位。`;
   if (!window.confirm(message)) return;
   auto.pending = true;
