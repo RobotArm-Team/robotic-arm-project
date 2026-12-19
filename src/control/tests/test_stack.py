@@ -22,14 +22,14 @@ def test_near_four_layer_seams_and_occlusion():
 def test_dynamic_reload_and_unexpected_height():
     from unittest.mock import Mock
     from src.control.white_sort.stack import run_stack
-    # No operator commands, including after a reload from the last layer.
-    layers = [2,4,1,3,2,1,0]
+    import pytest
+    layers = [2,4]
     clock = [0.]
     ctrl = Mock(auto_cycles=0)
     ws = Mock(cfg=config())
     def advance(dt):
         clock[0] += dt
-        assert clock[0] < 25
+        assert clock[0] < 40
         ws.last_poll = clock[0]
         n = layers[ws.cycle.call_count]
         item = dict(raw='unknown') if not n else dict(
@@ -39,9 +39,9 @@ def test_dynamic_reload_and_unexpected_height():
     advance(0)
     ctrl._wait.side_effect = advance
     with patch('src.control.white_sort.stack.time.monotonic',side_effect=lambda:clock[0]):
-        run_stack(ws,ctrl)
-    assert [c.args[2] for c in ws.cycle.call_args_list]==[
-        trajectory(0,238,n,ws.cfg) for n in layers[:-1]]
+        with pytest.raises(ValueError, match='30'):
+            run_stack(ws,ctrl)
+    ws.cycle.assert_called_once()
 
 
 def test_scene_change_resets_stability():
@@ -127,6 +127,10 @@ def test_three_layer_merged_box():
     detector = Mock()
     detector.predict.return_value = [('other',.88,[161,0,195,210])]
     mat = Mock()
+    from src.control.white_sort.geometry import Mat, rectify
+    mat.inv = Mat(rectify(config()["corners"]), config()).inv
+    # Synthetic seam rows are 40 px below the reference observation pose.
+    mat.inv[1] += 40 * mat.inv[2]
     mat.world.return_value = [[0,-41.5]]
     with patch('src.control.white_sort.stack.estimate',return_value=3), \
             patch('src.control.white_sort.stack.tall_profile',return_value=(3,300,215)), \
@@ -135,6 +139,9 @@ def test_three_layer_merged_box():
             result = s.observe(img,data,config(),i,detector)
         assert result['layers']==3 and result['top']=='other' and result['ready']
         assert np.all(detector.predict.call_args.args[0][215:]==175)
+        mat.inv[1] -= 40 * mat.inv[2]
+        mismatch = s.observe(img,data,config(),5,detector)
+        assert not mismatch['ready'] and mismatch['projection_error_px'] > 18
 
 
 def test_fourth_face_does_not_use_merged_class():
@@ -147,6 +154,10 @@ def test_fourth_face_does_not_use_merged_class():
     detector = Mock()
     detector.predict.return_value = [('recyclable',.80,[127,0,231,112])]
     mat = Mock()
+    from src.control.white_sort.geometry import Mat, rectify
+    mat.inv = Mat(rectify(config()["corners"]), config()).inv
+    # Synthetic seam rows are 40 px below the reference observation pose.
+    mat.inv[1] += 40 * mat.inv[2]
     mat.world.return_value = [[0,-41.5]]
     with patch('src.control.white_sort.stack.estimate',return_value='unknown'), \
             patch('src.control.white_sort.stack.tall_profile',return_value=(4,300,215)), \
@@ -212,3 +223,19 @@ def test_seam_tracking_ignores_shadow_and_moves_with_stack():
         assert abs(upper-120)<5 and abs(middle-215)<5
         im[:371,x-70:x+70] = 60
         assert stack_anchor(im,items) is None
+
+
+def test_height_projection_depends_on_base():
+    from src.control.white_sort.height_projection import levels, check_height
+    from src.control.white_sort.geometry import Mat, rectify
+    cfg = config()
+    mat = Mat(rectify(cfg['corners']),cfg)
+    near = levels(mat, [0,238], cfg)
+    far = levels(mat, [0,285], cfg)
+    from src.control.white_sort.height_projection import seam_base
+    assert seam_base(mat,near[1],cfg) == [0,238]
+    assert seam_base(mat,far[1],cfg) == [0,285]
+    assert near[4,1] < 0 and np.all(np.diff(near[:,1]) < 0)
+    assert abs(near[1,1]-far[1,1]) > 80
+    assert check_height(mat,[0,238],cfg,[260,174,68]) < 8
+    assert check_height(mat,[0,285],cfg,[260,174,68]) > 18

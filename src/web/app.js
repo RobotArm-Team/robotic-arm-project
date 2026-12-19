@@ -1302,11 +1302,17 @@ function renderVision() {
     : stack?.blocked && !layers ? stack.reason || '等待确认堆叠高度'
     : stack && !layers ? stack.reason || '正在寻找积木接缝，请保持积木叠齐、静止'
     : stack?.reason || (running ? '等待板端层数识别' : '开启相机后识别 1–4 层');
+  if (stack?.preview_xy && !stack.ready && !white.moving) {
+    const [x, y] = stack.preview_xy;
+    const error = stack.preview_error;
+    $('#stackDetail').textContent += ` · 估计底座 X ${x} / Y ${y} mm`
+      + (Number.isFinite(error) ? ` · 接缝偏差 ${error} px` : '');
+  }
   $('#stackSort').disabled = !(enabled && stack?.ready && state.autoRefresh);
   const sortingStack = robot?.action === 'white_stack';
   $('#stackSort').textContent = sortingStack ? '自动分拣中' : '开启自动逐层分拣';
   $('#stackGuide').textContent = sortingStack
-    ? '回到观察位后自动识别新层数并继续。运行中请勿伸手，需终止时点「停止当前动作」。'
+    ? '每次回到观察位后，确认原堆减少一层再继续。运行中请勿伸手，需终止时点「停止当前动作」。'
     : '一次开启，自动适应 1–4 层。请保持自动刷新，人员离开机械臂活动范围。';
   $('#whiteOnce').disabled = !(enabled && white.fresh && white.reachable);
   const autoBtn = $('#visionAutoSortBtn');

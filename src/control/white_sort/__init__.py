@@ -95,6 +95,7 @@ class Workspace:
         while True:
             if self.moving or time.monotonic()-self.last_poll > 4:
                 stack = Stack()
+                scene = SceneCheck()
                 previous = None
                 history.clear()
                 time.sleep(.2)
@@ -115,14 +116,21 @@ class Workspace:
                 if not frame:
                     raise ValueError('未取到相机画面')
                 im = cv2.imdecode(np.frombuffer(frame,np.uint8), cv2.IMREAD_COLOR)
+                if not scene.update(im,stamp):
+                    stack = Stack()
+                    history.clear()
+                    self.snapshot = stamp, dict(frame_id=str(seq), detections=[], stack=dict(
+                        steady=False, ready=False, blocked=True, reason='等待观察画面稳定'))
+                    time.sleep(.08)
+                    continue
                 data = detector.detect(im,seq)
                 try:
                     data['stack'] = stack.observe(im,data,self.cfg,stamp,detector)
-                    data['stack']['steady'] = scene.update(im,stamp)
+                    data['stack']['steady'] = True
                     self.last_scene = stamp,scene.previous
                 except Exception as exc:
                     stack = Stack()
-                    data['stack'] = {'ready':False,'reason':str(exc)}
+                    data['stack'] = {'ready':False,'blocked':True,'reason':str(exc)}
                 if data['stack'].get('blocked') or data['stack'].get('raw') in (2,3,4) or data['stack'].get('layers') in (2,3,4):
                     for obj in [data]+data['detections']:
                         obj.update(reachable=False,reason='检测到堆叠，请使用逐层分拣')
@@ -134,6 +142,7 @@ class Workspace:
                 time.sleep(.08)
             except Exception as e:
                 stack = Stack()
+                scene = SceneCheck()
                 history.clear()
                 self.snapshot = time.monotonic(), {'error':str(e), 'detections':[]}
                 time.sleep(.6)

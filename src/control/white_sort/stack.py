@@ -231,6 +231,14 @@ class Stack:
             obj['center_px'][0] += dx
         if seam is not None:
             info['seam_px'] = [cx,seam]
+            from .height_projection import seam_base, check_height
+            preview = seam_base(mat,[cx,seam],cfg)
+            if preview is not None:
+                info['preview_xy'] = preview
+                info['preview_error'] = check_height(mat,preview,cfg,[seam,middle,upper])
+                if info.get('ready') and hypot(preview[0]-info['xy_mm'][0],
+                                               preview[1]-info['xy_mm'][1]) > 6:
+                    info.update(ready=False,blocked=True,reason='底座与接缝定位不一致，仅预览')
         if abs(dx) >= 35 and (anchor or info.get('raw') != 1):
             info.update(ready=False, blocked=True, reason='已跟踪偏移目标，抓取位置待标定，仅预览')
         return info
@@ -351,6 +359,18 @@ class Stack:
             col = 286
         x,y = mat.world([[col+dx,row]])[0]
         xy = [round(float(x),1), round(float(y)+cfg['center_y']+cfg['cube']/2,1)]
+        info.update(xy_mm=xy, top=target, lift_mm=(n-1)*cfg['cube'])
+        if profile:
+            from .height_projection import check_height
+            seams = [profile[1]]
+            if n >= 3:
+                seams.append(profile[2])
+            if self.anchor:
+                seams.append(self.anchor[2])
+            residual = check_height(mat,xy,cfg,seams)
+            info['projection_error_px'] = residual
+            if residual is None or residual > 18:
+                return dict(info, blocked=True, reason='接缝与底座透视不符，仅预览')
         if self.anchor and not corroborated:
             return dict(info, top=target, reason="接缝推测层数，等待独立确认，仅预览")
         if self.anchor and not 244 <= self.anchor[1] <= 325:
@@ -393,9 +413,9 @@ class SceneChanged(Exception):
 
 
 def run_stack(ws,ctrl):
-    ws.verify(ctrl,ws.cfg['observe'],3)
     previous = None
     while True:
+        ws.verify(ctrl,ws.cfg['observe'],3)
         start = time.monotonic()
         ws.phase = '自动识别当前层数与顶层'
         anchor = None
@@ -423,8 +443,9 @@ def run_stack(ws,ctrl):
                         anchor,first,count = item,stamp,0
                     count += 1
                     ws.phase = '正在核对 %d 层 · 等待画面稳定' % item['layers']
-                    if previous and matches(previous,item):
-                        ws.phase = '目标未变化，等待新画面，避免重复抓取'
+                    if previous and (item['layers'] != previous['layers']-1 or
+                                     np.linalg.norm(np.subtract(item['xy_mm'],previous['xy_mm'])) > 8):
+                        ws.phase = '等待原堆减少一层，位置或高度异常时暂停'
                     elif count>=5 and stamp-first>=2:
                         path = trajectory(*item['xy_mm'],item['layers'],ws.cfg)
                         if not path:
@@ -442,7 +463,7 @@ def run_stack(ws,ctrl):
                         break
                 else:
                     anchor,count = None,0
-                    if (valid and previous and not item.get('blocked') and item.get('raw')=='unknown'
+                    if (valid and previous and previous['layers']==1 and not item.get('blocked') and item.get('raw')=='unknown'
                             and not view.get('_obstacles',view.get('detections',[]))):
                         empty += 1
                         ws.phase = '未检测到目标，正在复核取件区'
