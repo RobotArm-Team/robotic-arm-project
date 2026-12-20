@@ -25,8 +25,7 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * 垃圾分拣：摄像头画面、YOLO 识别结果汇聚、按类别抓取投放。
  *
- * <p>识别在本机用 YOLO 推理后，通过 {@code POST /detections} 回传；本控制器只保存最近一次结果，
- * 不参与推理。动作由板子上的 robot_agent 执行。
+ * <p>优先使用板端白区识别。旧版代理仍通过本地 YOLO 和 {@code POST /detections} 回传。
  */
 @RestController
 @RequestMapping("/api/v1/vision")
@@ -146,8 +145,23 @@ public class VisionController {
         Map<String, Object> result = new LinkedHashMap<>();
         Map<String, Object> camera = client.visionStatus();
         result.put("camera", camera);
-        result.put("detector", detectorStatus(Boolean.TRUE.equals(camera.get("running")), request.getLocalPort()));
-        result.put("latest", latest());
+        boolean running = Boolean.TRUE.equals(camera.get("running"));
+        if (camera.get("white") instanceof Map<?, ?> white) {
+            stopDetector();
+            boolean fresh = running && Boolean.TRUE.equals(white.get("fresh"));
+            if (fresh && white.get("stack") instanceof Map<?, ?> stack) {
+                result.put("stack", stack);
+            }
+            Map<String, Object> frame = new LinkedHashMap<>();
+            frame.put("age_ms", white.get("age_ms"));
+            frame.put("stale", !fresh);
+            frame.put("detection", fresh && white.containsKey("class_id") ? white : null);
+            result.put("detector", !running ? "已停止" : fresh ? "板端识别" : "等待新帧");
+            result.put("latest", frame);
+        } else {
+            result.put("detector", detectorStatus(running, request.getLocalPort()));
+            result.put("latest", latest());
+        }
         result.put("classes", classes());
         return result;
     }

@@ -1,0 +1,7 @@
+{
+  "measured_angles": [99, 1, 65, 93, 89, 146],
+  "observations_mm": [[-58.6, 309.9], [-59.0, 311.8], [-60.5, 324.3]],
+  "frame_ids": [84267, 84271, 84275],
+  "candidate_pick": [99, 4, 59, 96, 90],
+  "status": "offline only; uncertain position, no valid path at the previous failed pick"
+}

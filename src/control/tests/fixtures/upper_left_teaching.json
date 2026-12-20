@@ -1,0 +1,29 @@
+{
+  "estimated_xy_mm": [
+    -51.3,
+    323
+  ],
+  "measured_angles": [
+    99,
+    0,
+    64,
+    99,
+    89,
+    138
+  ],
+  "candidate_pick": [
+    99,
+    4,
+    56,
+    103,
+    90
+  ],
+  "candidate_above": [
+    99,
+    19,
+    43,
+    105,
+    90
+  ],
+  "status": "offline only; requires physical verification and pitch review"
+}

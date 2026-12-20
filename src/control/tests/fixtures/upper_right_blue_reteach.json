@@ -1,0 +1,8 @@
+{
+  "readings": [[76, 5, 63, 82, 89, 143], [76, 5, 63, 82, 89, 143]],
+  "teaching_xy_mm": null,
+  "model_z_mm": 0.87,
+  "observed_contact_with_table": false,
+  "after_release_mm": [[58.1,318.2],[58.0,319.0],[58.2,318.6]],
+  "status": "raised trial failed at [57.8,318.5], gripper 150 after lift; disabled"
+}
