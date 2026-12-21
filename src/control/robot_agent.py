@@ -1305,7 +1305,7 @@ def start_vision_receiver(port=None):
 
 
 if __name__ == "__main__":
-    if os.path.isfile(os.path.join(BASE_DIR,"models","block-full-v3-map32-best.onnx")):
+    if os.path.isfile(os.path.join(BASE_DIR,"models",("block-full-v4-corners-best.onnx" if os.getenv("WHITE_MODEL_V4") == "1" else "block-full-v3-map32-best.onnx"))):
         from white_sort import Workspace
         WHITE = Workspace(sys.modules[__name__])
     log("robot_agent 启动 port=%d dry_run=%s" % (PORT, DRY_RUN))
