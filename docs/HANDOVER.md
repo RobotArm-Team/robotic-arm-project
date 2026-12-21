@@ -240,3 +240,8 @@ cd /home/HwHiAiUser/RobotArm
 - 实时视觉：`src/vision/realtime_detector.py`
 
 接手时先阅读第 4、5、6 节，再决定改接口、接前端还是进入标定/控制阶段；不要跳过安全边界。
+
+## v4 四角联调
+- Git LFS 拉取后确认 models/block-full-v4-corners-best.onnx 的 SHA256 为 5FD6293234239CE4F71A3AE03EA21945ED929E33A18D76CFB2F1B002DA77827E。
+- 把 ONNX 复制到板端 robot_agent.py 同级的 models/，同步本分支 robot_agent.py 和 white_sort/。启动服务前在同一终端执行 export WHITE_MODEL_V4=1，按原流程启动。核对看板显示 block-full-v4-corners-best。缺少文件时白区服务不会启动。取消变量并重启可恢复 v3，请保留原模型。
+- 本地测试可用 realtime_detector.py 的 --model models/block-full-v4-corners-best.pt。50 张测试图 79 个目标，PT 的 P/R/mAP50/mAP50-95 为 0.996/0.985/0.994/0.891。板端 416 ONNX 已通过 CPU 零输入对照，尚未实机验收。先只观察四角、截断、有害类别和空地图，确认后再联调动作。

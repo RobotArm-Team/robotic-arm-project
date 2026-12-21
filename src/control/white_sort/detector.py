@@ -56,7 +56,8 @@ def paper_evidence(image):
     return True, score, box
 
 
-MODEL = 'block-full-v3-map32-best'
+import os
+MODEL = 'block-full-v4-corners-best' if os.getenv('WHITE_MODEL_V4') == '1' else 'block-full-v3-map32-best'
 LABELS = ('recyclable', 'hazardous', 'kitchen', 'other')
 
 

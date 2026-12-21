@@ -1,3 +1,4 @@
 # Preserve byte-for-byte copies of the course reference files.
 docs/course-reference/materials/** -text
 models/block-full-v3-map32-best.pt filter=lfs diff=lfs merge=lfs -text
+models/block-full-v4-corners-best.* filter=lfs diff=lfs merge=lfs -text
