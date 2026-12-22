@@ -9,6 +9,27 @@ export function previewText(w) {
   return p.votes >= 3 ? '多帧候选 · 待确认' : w.review?.issue || '仅预览';
 }
 
+function summarize(rows) {
+  el('reviewCount').textContent = rows.length + ' 条';
+  const counts = new Map();
+  const corners = [0,0,0,0];
+  for (const r of rows) {
+    const box = r.candidates?.[r.index];
+    const name = r.kind === '分类错误' && box
+      ? box.class_id + ' → ' + r.correct
+      : r.kind === '自动记录' ? r.kind + ' · ' + r.issue : r.kind;
+    counts.set(name, (counts.get(name) || 0) + 1);
+    if (box && ['分类错误','背景误报'].includes(r.kind)) {
+      const [x,y,w,h] = box.bbox_px;
+      corners[Number(x+w/2 >= 320) + 2*Number(y+h/2 >= 240)]++;
+    }
+  }
+  el('reviewStats').textContent = rows.length
+    ? Array.from(counts, ([k,v]) => k + ' ' + v).join(' ｜ ') +
+      '。错分和误报按画面象限统计（左上、右上、左下、右下） ' + corners.join(' / ')
+    : '暂无记录';
+}
+
 function save(record) {
   try {
     const rows = read();
@@ -18,7 +39,7 @@ function save(record) {
     }
     rows.push(record);
     localStorage.setItem(key, JSON.stringify(rows));
-    el('reviewCount').textContent = rows.length + ' 条';
+    summarize(rows);
     note('已保存到当前浏览器');
     return true;
   } catch {
@@ -42,7 +63,7 @@ export function updateReview(w) {
 }
 
 if (el('reviewPanel')) {
-  try { el('reviewCount').textContent = read().length + ' 条'; }
+  try { summarize(read()); }
   catch { note('无法读取本机记录'); }
   el('freezeReview').onclick = () => {
     if (!current) return;
@@ -88,7 +109,7 @@ if (el('reviewPanel')) {
   clear.onclick = () => {
     if (!confirm('已核对导出文件？清空后无法恢复。')) return;
     localStorage.removeItem(key);
-    el('reviewCount').textContent = '0 条';
+    summarize([]);
     note('已清空');
   };
   el('reviewPanel').append(clear);

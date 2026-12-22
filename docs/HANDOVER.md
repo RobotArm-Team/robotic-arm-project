@@ -249,3 +249,18 @@ cd /home/HwHiAiUser/RobotArm
 ## 识别反馈联调
 同步 src/control/white_sort 和 src/web，重启板端代理并刷新页面。沿用 WHITE_MODEL_V4=1。未确认目标仅虚线预览，最多五帧同位置三票，历史框只保留一帧。连续空帧每三秒最多增亮复查一次。原抓取条件保持不变。
 垃圾分拣 → 识别反馈 → 冻结本帧 → 选择目标和错误类型 → 保存反馈。可选自动记录异常，间隔至少十秒。原始 JPEG 随状态返回，请仅在可信局域网使用。浏览器最多保存 40 条，受本机容量限制。导出 JSON 含 base64 原图、候选框、模型、帧号及反馈。漏检需补框，全部记录待复核，禁止直接训练。下一步检查板端延迟及真实漏检。
+
+## 从反馈生成 v5 候选数据
+需要 Pillow、PyYAML。使用项目根目录和新的英文输出目录。浏览器导出后运行以下示例，可在末尾追加多个 JSON 路径。
+
+    python tools/feedback_dataset.py stage E:/RobotArmData/review01 E:/RobotArmData/white-review.json
+
+先查看 report.json 的 errors 和 events。按 JPEG 内容去重，同图多次反馈只生成第一份视觉草稿，冲突需人工核对。动作失败只统计。使用标注工具打开 drafts，检查所有可见积木，补齐漏检并删除误框，保留同名 JPEG 和 JSON。四类为 recyclable、hazardous、kitchen、other。把复核完成的正样本 JSON 复制到 approved，确认整图无积木的空标注 JSON 复制到 negatives。未复核的留在 drafts。
+
+    python tools/feedback_dataset.py merge E:/RobotArmData/review01 E:/RobotArmData/v4_dataset E:/RobotArmData/v5_dataset
+
+仅新增训练图，自动跳过与基础集内容完全相同的 JPEG。近似帧仍需人工去重。请核对新增数量和类别。以下是显式 CPU 微调示例，使用已有训练脚本，需提前拉取 LFS 权重。没有自动启动或替换线上模型。
+
+    python tools/train_yolov8_baseline.py --data E:/RobotArmData/v5_dataset/data.yaml --model models/block-full-v4-corners-best.pt --project E:/RobotArmData/runs --name v5-feedback-r1 --epochs 30 --workers 0 --device cpu
+
+对照 v4 在同一测试集的结果，再用未参与训练的四角、空地图和视频检查误报及漏检。浏览器统计为当前本地记录次数，不能换算成实际错误率。
