@@ -88,6 +88,8 @@ class Workspace:
         from .stack import Stack, SceneCheck
         scene = SceneCheck()
         stack = Stack()
+        from .review import Review
+        review = Review()
         detector = None
         previous = None
         history = []
@@ -96,6 +98,7 @@ class Workspace:
             if self.moving or time.monotonic()-self.last_poll > 4:
                 stack = Stack()
                 scene = SceneCheck()
+                review = Review()
                 previous = None
                 history.clear()
                 time.sleep(.2)
@@ -118,6 +121,7 @@ class Workspace:
                 im = cv2.imdecode(np.frombuffer(frame,np.uint8), cv2.IMREAD_COLOR)
                 if not scene.update(im,stamp):
                     stack = Stack()
+                    review = Review()
                     history.clear()
                     self.snapshot = stamp, dict(frame_id=str(seq), detections=[], stack=dict(
                         steady=False, ready=False, blocked=True, reason='等待观察画面稳定'))
@@ -138,11 +142,19 @@ class Workspace:
                     if stamp - last > 1.6 or data.get('error'):
                         history.clear()
                     last = stamp
-                    self.snapshot = stamp, confirmed_view(data, history)
+                    view = confirmed_view(data, history)
+                    try:
+                        review.update(view, im, frame, detector, stamp)
+                    except Exception as exc:
+                        review = Review()
+                        view['review_error'] = str(exc)
+                    if not self.moving:
+                        self.snapshot = stamp, view
                 time.sleep(.08)
             except Exception as e:
                 stack = Stack()
                 scene = SceneCheck()
+                review = Review()
                 history.clear()
                 self.snapshot = time.monotonic(), {'error':str(e), 'detections':[]}
                 time.sleep(.6)
