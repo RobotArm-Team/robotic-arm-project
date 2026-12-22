@@ -1149,6 +1149,9 @@ function drawVisionDetections(detections) {
     }
     ctx.restore();
   }
+  if (!detections?.length && white?.fresh && white.preview && !white.moving) {
+    detections = [{...white.preview, previewOnly:true}];
+  }
   if (!Array.isArray(detections) || !detections.length) return;
 
   const lineWidth = Math.max(2, Math.round(canvas.width / 320));
@@ -1164,7 +1167,9 @@ function drawVisionDetections(detections) {
     const color = VISION_CLASS_COLORS[item.class_id] || '#868e96';
     ctx.strokeStyle = color;
     ctx.lineWidth = lineWidth;
+    if (item.previewOnly) ctx.setLineDash([7,5]);
     ctx.strokeRect(x, y, width, height);
+    ctx.setLineDash([]);
     if (item.grasp_px) {
       ctx.save();
       ctx.beginPath();
@@ -1180,7 +1185,7 @@ function drawVisionDetections(detections) {
     const confidence = typeof item.confidence === 'number'
       ? ` ${(item.confidence * 100).toFixed(0)}%`
       : '';
-    const label = `${classLabel(item.class_id)}${confidence}`;
+    const label = (item.previewOnly ? '仅预览 ' : '') + classLabel(item.class_id) + confidence;
     const labelHeight = fontSize + 8;
     const labelWidth = ctx.measureText(label).width + 10;
     const labelY = y - labelHeight >= 0 ? y - labelHeight : y;
@@ -1204,6 +1209,7 @@ function renderVision() {
   }
 
   const white = camera.white;
+  updateReview(white);
   $('#visionMsg').textContent = vision.message || '';
   const hint = $('#visionHint');
   if (hint) {
@@ -1244,6 +1250,7 @@ function renderVision() {
   if (classEl) {
     classEl.textContent = detection
       ? classLabel(detection.class_id)
+      : white?.fresh && white.preview ? previewText(white)
       : latest.stale ? '目标已离开' : '无目标';
   }
   const rawEl = $('#visionRaw');
@@ -2321,3 +2328,4 @@ function init() {
 }
 
 init();
+import { updateReview, previewText } from './review.js';
