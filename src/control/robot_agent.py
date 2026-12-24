@@ -1272,6 +1272,13 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path.startswith("/actions/"):
                 name = path[len("/actions/"):]
+                if name.startswith("grip_"):
+                    from white_sort.grip_check import answer_grip
+                    if answer_grip(CTRL, name):
+                        self._send(202, {"status": "ACCEPTED"})
+                    else:
+                        self._send(409, {"error": "grip confirmation expired"})
+                    return
                 if name == "white_gesture":
                     self._send(403, {"error": "请通过手势控制触发剪刀手"})
                     return

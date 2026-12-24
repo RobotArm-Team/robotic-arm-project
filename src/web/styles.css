@@ -1,5 +1,20 @@
 /* 管理看板样式：纯 CSS，无第三方依赖 */
 
+#gripDecision, #pickDecision {
+  width: min(440px, 90vw);
+  margin: auto;
+  padding: 24px;
+  border: 1px solid #c7dcd9;
+  border-radius: 16px;
+  background: var(--panel);
+  color: #193047;
+  box-shadow: 0 20px 64px #10253a33;
+}
+#gripDecision::backdrop, #pickDecision::backdrop { background: #0e253c70; }
+#gripDecision strong, #pickDecision strong { font-size: 19px; }
+#gripDecision p, #pickDecision p { margin: 12px 0; line-height: 1.6; }
+#pickReason { color: #a43724; font-weight: 600; }
+
 :root {
   --bg: #f3f6fa;
   --bg-soft: #eef4f8;

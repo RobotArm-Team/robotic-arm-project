@@ -252,6 +252,9 @@ class Detector:
         result = dict(frame_id=str(seq), model=MODEL, detections=[], outline=[], unreachable=[])
         try:
             mat = find_mat(image, self.cfg)
+            if self.cfg.get('return_view_px') or self.cfg.get('empty_view_px'):
+                from .guards import alignment
+                result['pose'] = alignment(mat.corners,self.cfg)
             result['outline'] = mat.outline()
             cap = self.limit + [[x,79] for x in range(79,-80,-3)]
             result['unreachable'] = np.rint(mat.pixels(cap)).astype(int).tolist()

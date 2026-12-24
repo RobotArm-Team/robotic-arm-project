@@ -13,6 +13,7 @@ def same_target(a, b):
     return (a and b and a.get('reachable') and b.get('reachable')
             and a['class_id'] == b['class_id']
             and bool(a.get('near_offset_mm')) == bool(b.get('near_offset_mm'))
+            and ('forward_mm' in a) == ('forward_mm' in b)
             and math.dist(a['xy_mm'], b['xy_mm']) < 5)
 
 
@@ -104,7 +105,7 @@ class Workspace:
         fresh = online and not self.moving and 0 <= now-stamp < 1.6
         data = {k: v for k, v in data.items() if k != "_obstacles"}
         return dict(data if fresh else {}, model=MODEL, fresh=fresh, phase=self.phase,
-                    stack_auto=True,
+                    stack_auto=True, auto_return=True,
                     enabled=self.cfg['motion_enabled'], moving=self.moving,
                     age_ms=int(1000*(now-stamp)) if fresh else None)
 
@@ -162,7 +163,11 @@ class Workspace:
                     if stamp - last > 1.6 or data.get('error'):
                         history.clear()
                     last = stamp
-                    self.snapshot = stamp, confirmed_view(data, history)
+                    from .sort_recovery import preview_paths
+                    preview_paths(self,data)
+                    view = confirmed_view(data, history)
+                    view['pose'] = data.get('pose')
+                    self.snapshot = stamp, view
                 # Inference already spans multiple camera frames. The seq guard
                 # above throttles polling when the camera has not advanced.
             except Exception as e:
@@ -299,11 +304,8 @@ class Workspace:
             self.move(ctrl,path['above'],2200)
         else:
             self.move(ctrl,path['above'],1650 if far_right else 1200)
-        if not self.agent.DRY_RUN:
-            feedback = ctrl._ensure_arm().Arm_serial_servo_read(6)
-            self.agent.log('白区提起后夹爪=%s°' % feedback)
-            if feedback is None or abs(feedback-self.cfg['close']) > 16:
-                raise ValueError('提起后夹爪反馈异常，停止转向料筐')
+        from .grip_check import confirm_lift
+        confirm_lift(self,ctrl,high,stack_path,cls,path['above'])
         self.move(ctrl,high,1350)
         self.phase = '正在向料筐投放'
         dest = list(self.agent.ANY_BINS[cls])
@@ -317,6 +319,7 @@ class Workspace:
         self.moving = False
 
     def check_view(self, ctrl):
+        from .guards import LIMIT
         from .geometry import find_mat, rectify
         self.phase = '核对白区观察位'
         reference = rectify(self.cfg.get('return_view_px',self.cfg['empty_view_px']))
@@ -340,7 +343,7 @@ class Workspace:
             try:
                 corners = find_mat(im,self.cfg).corners
                 delta = np.linalg.norm(corners-reference,axis=1).max()
-                if delta > 24:
+                if delta > LIMIT:
                     raise ValueError('白框偏离观察位 %.1f 像素' % delta)
                 if previous is not None and np.linalg.norm(corners-previous,axis=1).max() < 6:
                     self.agent.log('观察位连续两帧通过，最大角点偏差 %.1f px' % delta)
@@ -362,6 +365,10 @@ class Workspace:
             if self.cfg.get('empty_view_px') and not self.agent.DRY_RUN:
                 ctrl._wait(.25)
                 reason = self.check_view(ctrl)
+                if (reason and reason.startswith('白框偏离观察位') and
+                        ctrl.current in ('white_once','white_auto','white_stack','white_view')):
+                    from .auto_align import correct_return
+                    return correct_return(self, ctrl)
                 if reason:
                     self.agent.log('观察位首次复核失败，重新靠位一次 '+reason)
                     self.phase = '重新对准白区观察位'
@@ -373,11 +380,15 @@ class Workspace:
                         raise ValueError('观察位复核失败，停止取件：'+reason)
 
     def run(self, ctrl, name):
+        self.align_started = time.monotonic()
         ctrl.auto_cycles = 0
         ctrl.last_error = None
         ctrl.last_sort = None
         try:
             self.check(ctrl)
+            if name in ('white_once','white_auto','white_stack'):
+                from .sort_recovery import prepare_view
+                prepare_view(self,ctrl)
             if name == 'white_gesture':
                 from .gesture_sort import run_gesture
                 return run_gesture(self, ctrl)

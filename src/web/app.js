@@ -1153,6 +1153,15 @@ function drawVisionDetections(detections) {
       points.forEach(([x,y],i) => i ? ctx.lineTo(x,y) : ctx.moveTo(x,y));
       ctx.closePath();
     };
+    if (white.pose?.ok === false && white.pose.reference?.length === 4) {
+      ctx.save();
+      polygon(white.pose.reference);
+      ctx.setLineDash([6,4]);
+      ctx.strokeStyle = '#ffb000';
+      ctx.lineWidth = 2;
+      ctx.stroke();
+      ctx.restore();
+    }
     polygon(white.outline);
     ctx.strokeStyle = '#00e3c1';
     ctx.lineWidth = 3;
@@ -1222,8 +1231,17 @@ function drawVisionDetections(detections) {
   });
 }
 
+import { updatePoseReview } from './pose-review.js';
+
 function renderVision() {
   const vision = state.vision;
+  const grip = $('#gripDecision');
+  const pendingGrip = vision.robot?.last_sort;
+  if (vision.robot?.busy && pendingGrip?.grip_id && state.view === 'vision') {
+    grip.dataset.token = pendingGrip.grip_id;
+    $('#gripDestination').textContent = `目标料桶为「${pendingGrip.label}」。空夹后若仍有重试次数，将自动重新定位抓取。`;
+    if (!grip.open) grip.showModal();
+  } else if (grip.open) grip.close();
   const sorting = vision.gestureSort;
   const camera = vision.camera || {};
   const running = Boolean(camera.running);
@@ -1334,8 +1352,16 @@ function renderVision() {
 
   const auto = vision.autoSort;
   const robot = vision.robot;
-  const enabled = !sorting && running && white?.enabled && robot && !robot.busy && !auto.pending && !robot.voice_control?.enabled;
-  $('#whiteView').disabled = !enabled;
+  const idle = !sorting && running && white?.enabled && robot && !robot.busy && !auto.pending && !robot.voice_control?.enabled;
+  $('#whiteView').disabled = !idle;
+  const review = vision.poseReview;
+  const poseBlocked = review?.pending || white?.pose?.ok === false || (white?.unified_sort && white?.pose?.ok !== true);
+  $('#poseCheck').disabled = !idle || vision.checkingPose || !white?.unified_sort;
+  $('#poseCheck').textContent = vision.checkingPose ? '正在复核…' : '仅复核画面';
+  const canReturn = Boolean(idle && white.auto_return && white.fresh && !white.error &&
+    white.outline?.length && white.stack?.steady && review?.bad >= 5 &&
+    white.pose?.ok === false && white.pose.error_px <= 31 && state.autoRefresh);
+  const enabled = idle && (!poseBlocked || canReturn) && white?.fresh && !white.error;
   const stack = white?.fresh ? white.stack : null;
   const layers = Number.isInteger(stack?.layers) ? stack.layers : null;
   $('#stackLayers').textContent = '堆叠识别 · ' + (layers ? layers + ' 层' : '待确认');
@@ -1360,6 +1386,21 @@ function renderVision() {
     ? '每次回到观察位后，确认原堆减少一层再继续。运行中请勿伸手，需终止时点「停止当前动作」。'
     : '一次开启，自动适应 1–4 层。请保持自动刷新，人员离开机械臂活动范围。';
   const canPlan = white?.reachable || ['相邻积木过近','超出关节可达范围'].includes(white?.reason);
+  const singleFallback = layers === 1 && stack.steady && !stack.ready && !stack.blocked
+    && white.reachable && !white.error && white.detections?.length === 1;
+  if (singleFallback && enabled) {
+    $('#stackGuide').textContent = '当前仅有一块可达积木。请核对类别和位置，可点击「分拣一次」重新定位抓取。';
+  }
+  if (idle && poseBlocked) {
+    const pose = white.pose;
+    const offset = Number.isFinite(pose?.error_px) ? `白框偏移 ${pose.error_px} 像素，上限 ${pose.limit_px} 像素。` : '';
+    const persistent = review?.bad >= 5;
+    const status = canReturn ? '启动分拣时自动回位' : persistent ? '白框持续偏移' : '复核观察位 ' + (review?.good || 0) + '/3';
+    if (hint) hint.textContent = status;
+    $('#stackGuide').textContent = offset + (canReturn ? '启动分拣后先自动回位，重新定位通过后才抓取。' : persistent
+      ? '黄色虚线为标定参考，青线为当前白框。请检查底座、相机和地图是否移位，恢复后仅复核画面。'
+      : '连续 3 个新画面通过后自动恢复可用按钮，不会自动抓取。');
+  }
   $('#whiteOnce').disabled = !(enabled && white.fresh && canPlan && white.outline?.length && !stack?.blocked && !(layers > 1));
   const autoBtn = $('#visionAutoSortBtn');
   autoBtn.hidden = sorting;
@@ -1377,18 +1418,33 @@ function renderVision() {
     target.classList.remove('blocked');
   }
   const last = robot?.last_sort;
+  if (idle && poseBlocked) {
+    target.textContent = white.error || (Number.isFinite(white.pose?.error_px)
+      ? `暂不可抓取 · 白框偏移 ${white.pose.error_px} 像素，需连续 3 帧不超过 ${white.pose.limit_px} 像素`
+      : '暂不可抓取 · 等待新的白框定位画面');
+    target.classList.add('blocked');
+    if (canReturn) target.textContent = '需要自动回位 · 确认分拣后回位并重新识别，复核失败将停止';
+  } else if (enabled && white.forward_mm && white.reachable) {
+    target.textContent += ` · 远端补偿 ${white.forward_mm} mm`;
+  }
   const decision = $('#pickDecision');
   const ask = !robot?.busy && last?.confirm_id && last.confirm_id !== vision.dismissedPick;
-  decision.hidden = !ask;
+  if ((!ask || state.view !== 'vision') && decision.open) decision.close();
   if (ask) {
-    $('#pickReason').textContent = last.error;
-    $('#pickContinue').disabled = !(enabled && white.fresh && white.outline?.length && !white.error && (state.autoRefresh || last.resume === 'white_once'));
+    $('#pickReason').textContent = last.error + (singleFallback && last.resume === 'white_stack'
+      ? ' 当前为单层，请结束本次任务后选择「分拣一次」。' : '');
+    const resumeReady = last.resume === 'white_stack' ? stack?.ready && stack?.steady
+      : last.resume === 'white_auto' ? (stack?.ready || (canPlan && !stack?.blocked && !(layers > 1)))
+      : last.resume === 'white_once' && canPlan && !stack?.blocked && !(layers > 1);
+    $('#pickContinue').disabled = !(enabled && resumeReady && white.fresh && white.outline?.length && !white.error && (state.autoRefresh || last.resume === 'white_once'));
     $('#pickContinue').textContent = {white_once:'再分拣一次',white_auto:'继续连续分拣',white_stack:'继续逐层分拣'}[last.resume] || '继续分拣';
+    if (state.view === 'vision' && !decision.open) decision.showModal();
   }
   $('#visionSortHint').textContent = sorting
     ? '白框清空后仍会等待目标。需要调整积木时，请先停止分拣并确认机械臂完全静止。'
     : auto.status || (robot?.busy
     ? `${white?.phase || '机械臂执行中'} · 已复核移走 ${robot.auto_cycles || 0} 件`
+    : enabled && !poseBlocked && last?.error?.includes('观察位复核失败') ? '当前观察位已通过复核，请确认目标后手动启动分拣。'
     : last?.error || (last?.removed ? `原位已清空 · ${classLabel(last.class_id)}，请核对是否入筐。`
     : '确认人员已离开活动范围、料筐就位后再分拣。'));
   renderDatasetCapture();
@@ -1409,6 +1465,7 @@ async function refreshVision() {
     if (data) {
       vision.camera = data.camera || null;
       const white = data.camera?.white;
+      vision.poseReview = updatePoseReview(vision.poseReview, white, performance.now());
       vision.latest = white ? {
         detection: white.fresh && white.detections?.length ? white : null,
         age_ms: white.age_ms, stale: false,
@@ -1429,6 +1486,7 @@ async function refreshVision() {
     vision.message = !robot && vision.gestureSort ? '正在核对机械臂状态，请勿靠近' : '';
   } catch (error) {
     vision.camera = null;
+    vision.poseReview = null;
     vision.latest = null;
     vision.robot = null;
     vision.autoSort.running = false;
@@ -1452,7 +1510,9 @@ async function runWhiteAction(action) {
   const message = action === 'white_stack'
     ? '开启后将按最新层数自动抓取，无需再次确认。请确认使用 29 mm 积木、料筐就位、人员已离开活动范围。运行中请勿伸手。'
     : `${label}会让机械臂移动。请确认活动范围内无人、无障碍物，料筐已就位。`;
-  const retryNotice = action === 'white_view' ? '' : ' 目标仍在原位时会自动重试一次，期间请勿伸手。';
+  const retryNotice = ' 必要时会先自动回到观察位并重新识别。请确认夹爪空置。回位时肩关节可能自动微调一次（1°）。' +
+    (action === 'white_auto' ? ' 连续分拣中若白框轻微偏移，每轮最多额外回位一次，期间请勿伸手。' : '') +
+    (action === 'white_view' ? '' : ' 目标仍在原位时会自动重试一次，期间请勿伸手。');
   if (!window.confirm(message + retryNotice)) return;
   auto.pending = true;
   auto.status = '';
@@ -1896,6 +1956,7 @@ function bindVisionControls() {
           clearVisionFrame();
           toast('已关闭摄像头');
         } else {
+          if (!window.confirm('开启摄像头会移动机械臂回到观察位，并可能自动微调 1°。请确认夹爪空置、运动范围已清空。')) return;
           await api.visionCameraStart();
           toast('摄像头就绪后机械臂将自动回位，请远离活动范围');
         }
@@ -1912,10 +1973,51 @@ function bindVisionControls() {
   if (autoBtn) {
     autoBtn.addEventListener('click', () => runWhiteAction('white_auto'));
     $('#whiteView').addEventListener('click', () => runWhiteAction('white_view'));
+    $('#poseCheck').addEventListener('click', async () => {
+      const vision = state.vision;
+      if (vision.checkingPose || vision.robot?.busy) return;
+      vision.checkingPose = true;
+      vision.poseReview = {pending:true, good:0, bad:0};
+      renderVision();
+      try {
+        for (let i=0; i<12 && state.view === 'vision' && !vision.robot?.busy; i++) {
+          await refreshVision();
+          if (!vision.poseReview?.pending || vision.poseReview.bad >= 5) break;
+          await new Promise(resolve => setTimeout(resolve, 500));
+        }
+      } finally {
+        vision.checkingPose = false;
+        renderVision();
+      }
+    });
     $('#whiteOnce').addEventListener('click', () => runWhiteAction('white_once'));
     $('#stackSort').addEventListener('click', () => runWhiteAction('white_stack'));
   }
 
+  const gripDialog = $('#gripDecision');
+  $('#gripStop').addEventListener('click', () => $('#visionStopBtn').click());
+  gripDialog.addEventListener('cancel', event => {
+    event.preventDefault();
+    $('#gripStop').click();
+  });
+  const choices = $$('[data-grip]');
+  choices.forEach(button => button.addEventListener('click', async () => {
+    const token = gripDialog.dataset.token;
+    if (!gripDialog.open || token !== state.vision.robot?.last_sort?.grip_id) return;
+    choices.forEach(b => b.disabled = true);
+    try {
+      await api.runRobotAction(`grip_${button.dataset.grip}_${token}`);
+    } catch (error) {
+      toast(error.message, 'error');
+    } finally {
+      await refreshVision();
+      choices.forEach(b => b.disabled = false);
+    }
+  }));
+  $('#pickDecision').addEventListener('cancel', event => {
+    event.preventDefault();
+    $('#pickEnd').click();
+  });
   $('#pickEnd').addEventListener('click', () => {
     state.vision.dismissedPick = state.vision.robot?.last_sort?.confirm_id;
     renderVision();

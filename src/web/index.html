@@ -508,6 +508,7 @@
             <div class="form-footer gesture-footer">
               <button class="btn" type="button" id="visionToggle">开启摄像头</button>
               <button class="btn" type="button" id="whiteView" disabled>回到白区观察位</button>
+              <button class="btn" type="button" id="poseCheck" disabled>仅复核画面</button>
               <span class="form-msg" id="visionMsg"></span>
             </div>
             <div class="mat-legend">
@@ -570,15 +571,25 @@
               <div class="hint" id="stackGuide" role="status">一次开启，自动适应 1–4 层。运行中请勿伸手。</div>
             </div>
             <ul class="vision-list" id="visionList"></ul>
-            <section id="pickDecision" class="white-target" role="alert" hidden>
-              <strong>自动重试已结束，是否继续分拣？</strong>
+            <dialog id="gripDecision" aria-labelledby="gripTitle">
+              <strong id="gripTitle">夹爪读数为 149°，请目视确认</strong>
+              <p id="gripDestination"></p>
+              <p>请勿伸手。确认运动范围清空后再选择，60 秒内未确认将停止。若积木夹持不稳或类别不符，请停止。</p>
+              <div class="form-footer">
+                <button type="button" class="btn danger" id="gripStop" autofocus>停止动作</button>
+                <button type="button" class="btn primary" data-grip="held">已夹稳，继续投放</button>
+                <button type="button" class="btn" data-grip="empty">确认空夹，回位复核</button>
+              </div>
+            </dialog>
+            <dialog id="pickDecision" aria-labelledby="pickReason">
+              <strong>分拣已暂停，请核对现场</strong>
               <p id="pickReason"></p>
               <p>机械臂已停止。继续时将重新读取坐标，请先确认人员离开、料桶就位。</p>
               <div class="form-footer">
                 <button type="button" class="btn primary" id="pickContinue">继续分拣</button>
                 <button type="button" class="btn" id="pickEnd">结束本次分拣</button>
               </div>
-            </section>
+            </dialog>
             <div class="form-footer">
               <button class="btn primary" type="button" id="whiteOnce" disabled>分拣一次</button>
               <button class="btn" type="button" id="visionAutoSortBtn" disabled>连续分拣</button>

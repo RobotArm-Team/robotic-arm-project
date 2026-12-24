@@ -7,8 +7,8 @@
 （不依赖 models/cards.py），把标签拆成物品名 + 类别后按后端口径回传：
 
   POST /api/v1/vision/detections
-  {"class_id": "kitchen", "confidence": 0.62, "item": "苹果核",
-   "label": "苹果核-厨余垃圾", "model": "cards-v2", ...}
+  {"class_id": "kitchen", "confidence": 0.62, "item": "厨余垃圾",
+   "label": "厨余垃圾", "model": "cards-v3", ...}
 
 只读取 cards_v3.pt 权重，不修改模型文件；不驱动机械臂。
 """
@@ -34,6 +34,7 @@ from torchvision import models, transforms as T
 
 ROOT = Path(__file__).resolve().parents[2]
 WEIGHTS_PATH = ROOT / "models" / "cards_v3.pt"
+if not WEIGHTS_PATH.exists() and Path(__file__).with_name(WEIGHTS_PATH.name).is_file(): WEIGHTS_PATH = Path(__file__).with_name(WEIGHTS_PATH.name)
 DEVICE = "cpu"
 torch.set_num_threads(4)
 
@@ -57,6 +58,7 @@ def features(images):
 
 # 标签后缀 -> 后端类别
 SUFFIX_TO_CLASS = {
+    "可回收物": "recyclable",
     "可回收垃圾": "recyclable",
     "有害垃圾": "hazardous",
     "厨余垃圾": "kitchen",
@@ -66,6 +68,20 @@ SUFFIX_TO_CLASS = {
 
 # 桌面上的滑动窗口（比例 x1,y1,x2,y2）：卡片可能被放在取件点附近不同位置，
 # 用 3x3 窗口覆盖桌面，再取置信度最高的一个，整幅画面作为兜底。
+CATEGORIES = ('可回收物', '有害垃圾', '厨余垃圾', '其他垃圾')
+suffixes = {'可回收垃圾':0, '可回收物':0, '有害垃圾':1, '厨余垃圾':2, '其他':3, '其他垃圾':3}
+groups = [[] for _ in CATEGORIES]
+for idx, label in enumerate(STATE['labels']):
+    groups[suffixes[label.split('-')[-1]]].append(idx)
+
+
+def category_scores(values):
+    # 同类只保留最强证据，避免把同类物品当作竞争类别。
+    if isinstance(values, torch.Tensor):
+        return torch.stack([values[..., ids].amax(-1) for ids in groups], -1)
+    return np.array([values[ids].max() for ids in groups])
+
+
 REGIONS = [
     (x, y, x + 0.40, y + 0.40)
     for y in (0.15, 0.35, 0.55)
@@ -157,19 +173,20 @@ def best_candidate(frame: np.ndarray, min_score: float, min_margin: float):
     ) @ STATE["w"]
 
     best = None
-    for (_, _, display_box), row in zip(prepared, scores):
+    for (_, _, display_box), row in zip(prepared, category_scores(scores)):
         top = row.topk(2).values
         best_score, second = float(top[0]), float(top[1])
         if best_score < min_score or best_score - second < min_margin:
             continue
         if best is None or best_score > best[0]:
-            best = (best_score, STATE["labels"][int(row.argmax())], display_box)
+            best = (best_score, CATEGORIES[int(row.argmax())], display_box)
     return best
 
 
 def split_label(label: str) -> Tuple[str, str]:
-    item, _, suffix = label.rpartition("-")
-    return item.strip() or label, SUFFIX_TO_CLASS.get(suffix.strip(), "other")
+    suffix = label.split("-")[-1]
+    class_id = SUFFIX_TO_CLASS[suffix.strip()]
+    return CATEGORIES[suffixes[suffix.strip()]], class_id
 
 
 def build_payload(score: float, label: str, box, elapsed_ms: float) -> Dict[str, Any]:
@@ -184,7 +201,7 @@ def build_payload(score: float, label: str, box, elapsed_ms: float) -> Dict[str,
         "inference_ms": round(elapsed_ms, 2),
         "model": "cards-v3",
         "item": item,
-        "label": label,
+        "label": item,
     }
 
 
@@ -200,9 +217,6 @@ def main() -> int:
     args = parser.parse_args()
 
     print("Card detector started. model=cards-v3, 只识别不上报机械臂动作.", flush=True)
-    last_payload: Optional[Dict[str, Any]] = None
-    last_key: Optional[str] = None
-    last_post_at = 0.0
 
     while True:
         started = time.time()
@@ -219,21 +233,12 @@ def main() -> int:
         if candidate is not None:
             score, label, box = candidate
             payload = build_payload(score, label, box, elapsed_ms)
-            key = label
             try:
                 post_json(args.callback_url, payload, args.timeout)
-                last_payload, last_key, last_post_at = payload, key, time.time()
                 print(json.dumps(payload, ensure_ascii=False), flush=True)
             except (RuntimeError, URLError, TimeoutError, OSError) as exc:
                 print(json.dumps({"callback_error": str(exc), "payload": payload},
                                  ensure_ascii=False), flush=True)
-        elif last_payload is not None and time.time() - last_post_at >= 1.0:
-            # 卡片仍在原位：每秒补发心跳，避免后端 3 秒过期。
-            try:
-                post_json(args.callback_url, last_payload, args.timeout)
-                last_post_at = time.time()
-            except (RuntimeError, URLError, TimeoutError, OSError):
-                pass
 
         time.sleep(max(0.0, args.interval - (time.time() - started)))
 

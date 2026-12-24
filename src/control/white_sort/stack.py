@@ -736,7 +736,11 @@ class SceneChanged(Exception):
     """Abort only the pending plan before the first servo write."""
 
 
-def run_stack(ws,ctrl,red_once=False,gesture=False):
+def run_stack(ws,ctrl,red_once=False,gesture=False,unified=False):
+    from .grip_check import EmptyGrip
+    missed = None
+    from .gesture_sort import ConfirmContinue
+    session_start = time.monotonic()
     previous = None
     retried = False
     while True:
@@ -745,6 +749,8 @@ def run_stack(ws,ctrl,red_once=False,gesture=False):
         ws.phase = '自动识别当前层数与顶层'
         anchor = None
         seen = set()
+        last_stamp = None
+        reason = '没有收到新的识别画面'
         first = None
         count = 0
         empty = 0
@@ -754,32 +760,51 @@ def run_stack(ws,ctrl,red_once=False,gesture=False):
             if gesture:
                 from .gesture_sort import check_page, isolated_stack
                 check_page(ws)
-            if now-ws.last_poll>3:
-                raise ValueError('页面已断开，停止逐层分拣')
+            gap = getattr(ws, 'last_poll_gap', 0)
+            if now-ws.last_poll>3 or (isinstance(gap,(int,float)) and gap>session_start):
+                raise ConfirmContinue('页面已断开，停止逐层分拣。请恢复自动刷新并核对夹爪和剩余积木')
+            if now-(last_stamp if last_stamp is not None else start)>8:
+                raise ConfirmContinue('8 秒未收到新的识别帧，已停止。请检查摄像头和代理连接')
             if now-start>30:
-                raise ValueError('30 秒内没有稳定的新目标，已结束自动分拣')
+                raise ConfirmContinue('等待 30 秒后已停止。'+reason+'。请核对夹爪、积木位置和识别类别')
             stamp, view = ws.snapshot
             item = view.get('stack',{})
             fresh = stamp>start and 0<=now-stamp<1.6
-            if fresh and view.get('frame_id') not in seen:
+            if (fresh and view.get('frame_id') is not None and view['frame_id'] not in seen
+                    and (last_stamp is None or stamp>last_stamp)):
+                if last_stamp is not None and stamp-last_stamp >= 1.6:
+                    anchor,count,empty = None,0,0
+                last_stamp = stamp
                 seen.add(view.get('frame_id'))
                 valid = (view.get('outline') and not view.get('error')
                          and item.get('steady',False))
                 if gesture and previous is None and valid and not isolated_stack(view):
                     return
-                if valid and item.get('ready') and (not gesture or isolated_stack(view)):
+                if unified:
+                    from .gesture_sort import isolated_stack
+                    from .guards import require_pose
+                    if valid:
+                        require_pose(view.get('pose'))
+                if valid and item.get('ready') and (not (gesture or unified) or isolated_stack(view)):
                     empty = 0
                     if not anchor or not matches(anchor,item):
                         anchor,first,count = item,stamp,0
                     count += 1
                     ws.phase = '正在核对 %d 层 · 等待画面稳定' % item['layers']
+                    reason = '层数、类别或抓取点未能持续稳定'
                     repeat = bool(previous and matches(previous,item))
+                    if missed and not matches(missed,item):
+                        anchor,count = None,0
+                        reason = '空夹后未确认原顶块，请核对层数和位置'
+                        ws.phase = reason
+                        ctrl._wait(.1)
+                        continue
                     if previous and not repeat and (item['layers'] != previous['layers']-1 or
                                      np.linalg.norm(np.subtract(item['xy_mm'],previous['xy_mm'])) > 8):
                         ws.phase = '等待原堆减少一层，位置或高度异常时暂停'
+                        reason = ws.phase
                     elif count>=5 and stamp-first>=2:
                         if repeat and retried:
-                            from .gesture_sort import ConfirmContinue
                             raise ConfirmContinue('逐层抓取重试后，原顶块仍在')
                         if red_once and (item['layers'] != 3 or item['top'] != 'hazardous'
                                 or hypot(item['xy_mm'][0]-1.6,item['xy_mm'][1]-232.5)>4):
@@ -792,18 +817,29 @@ def run_stack(ws,ctrl,red_once=False,gesture=False):
                             ws.cycle(ctrl,dict(item,class_id=item['top']),path)
                             if red_once:
                                 return
+                        except EmptyGrip:
+                            if red_once:
+                                raise ValueError('测试抓取未夹住积木')
+                            if repeat or missed:
+                                raise ConfirmContinue('连续两次未夹住积木，已停止。是否继续抓取？')
+                            missed = item
+                            ws.phase = '空夹，重新定位原顶块 · 重抓 1/1'
+                            break
                         except SceneChanged:
                             anchor,count = None,0
                             ws.phase = '目标变化，自动重新识别'
+                            reason = '下探前目标持续变化'
                             continue
                         if previous and item['layers']==previous['layers']-1:
                             ctrl.auto_cycles += 1
-                        retried = repeat
+                        retried = bool(repeat or missed)
+                        missed = None
                         previous = item
                         break
                 else:
                     anchor,count = None,0
                     if (valid and previous and previous['layers']==1 and not item.get('blocked') and item.get('raw')=='unknown'
+                            and not view.get('preview') and not view.get('review_error')
                             and not view.get('_obstacles',view.get('detections',[]))):
                         empty += 1
                         ws.phase = '未检测到目标，正在复核取件区'
@@ -814,7 +850,8 @@ def run_stack(ws,ctrl,red_once=False,gesture=False):
                             return
                     else:
                         empty = 0
-                        ws.phase = item.get('reason') or '画面变化，等待重新定位'
-            elif not fresh:
+                        reason = view.get('error') or item.get('reason') or '请检查白框和周围遮挡'
+                        ws.phase = reason
+            elif not fresh or view.get('frame_id') is None or view.get('error') or not item.get('steady'):
                 anchor,count,empty = None,0,0
             ctrl._wait(.1)
