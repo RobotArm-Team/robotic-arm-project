@@ -14,6 +14,13 @@
   ],
   "close": 150,
   "corner_drop_mm": 2.5,
+  "jaw_offset": {
+    "_doc": "mm/deg, 参考角 90；radial=底座指向目标方向，lateral=左手方向；填实测位移/腕角偏差",
+    "deg_ref": 90,
+    "radial_mm_per_deg": 0.9,
+    "lateral_mm_per_deg": 0.0,
+    "z_mm_per_deg": 0.0
+  },
   "local_teaching": [
     {"xy": [62.3, 317.4], "angles": [76, 4, 60, 93, 90], "radius": 38, "tilt_limit": 77,
      "verified_xy": [62.7, 317.7],

@@ -56,8 +56,7 @@ def paper_evidence(image):
     return True, score, box
 
 
-import os
-MODEL = 'block-full-v4-corners-best' if os.getenv('WHITE_MODEL_V4') == '1' else 'block-full-v3-map32-best'
+MODEL = 'block-full-v4-corners-best'
 LABELS = ('recyclable', 'hazardous', 'kitchen', 'other')
 
 
@@ -213,6 +212,7 @@ class Detector:
                 uv = mat.refine_upper_right(image, box, uv)
             else:
                 uv = mat.refine_upper_contact(image, box, uv)
+            item['yaw_deg'] = mat.yaw(image, box)
             item['grasp_px'] = np.rint(mat.pixels([uv])[0]).astype(int).tolist()
             xx, yy = map(float,uv)
             item['xy_mm'] = [round(xx,1),round(yy+self.cfg['center_y'],1)]
