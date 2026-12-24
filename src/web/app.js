@@ -5,7 +5,7 @@
 const API_BASE = (new URLSearchParams(location.search).get('api') || '/api/v1').replace(/\/+$/, '');
 const POLL_INTERVAL = 2000;
 const MAX_EVENTS = 100;
-const GESTURE_POLL_INTERVAL = 800;
+const GESTURE_POLL_INTERVAL = 250;
 const GESTURE_FRAME_INTERVAL = 300;
 const VISION_POLL_INTERVAL = 500;
 const VISION_FRAME_INTERVAL = 300;
@@ -128,6 +128,7 @@ const state = {
   gesture: {
     status: '',
     running: false,
+    whiteBusy: false,
     error: null,
     fps: null,
     gesture: null,
@@ -143,6 +144,7 @@ const state = {
   },
   vision: {
     camera: null,
+    gestureSort: false,
     latest: null,
     stale: false,
     message: '',
@@ -823,6 +825,7 @@ function gesturePercent(value) {
 
 function renderGesture() {
   const gestureState = state.gesture;
+  const sorting = gestureState.whiteBusy || state.vision.gestureSort;
   const status = String(gestureState.status || (gestureState.running ? 'RUNNING' : 'STOPPED')).toUpperCase();
   const running = gestureState.running || status === 'RUNNING' || status === 'STARTING';
 
@@ -846,22 +849,24 @@ function renderGesture() {
 
   const toggle = $('#gestureToggle');
   if (toggle) {
-    toggle.textContent = running ? '关闭识别' : '开启识别';
-    toggle.disabled = Boolean(gestureState.pending);
-    toggle.classList.toggle('primary', !running);
+    toggle.textContent = running ? (gestureState.control?.enabled ? '关闭识别和控制' : '关闭识别') : '仅开启识别';
+    toggle.disabled = Boolean(gestureState.pending || gestureState.controlPending || sorting);
     toggle.classList.toggle('danger', running);
   }
 
   const message = $('#gestureMsg');
   if (message) {
-    if (gestureState.pending === 'start') {
+    if (sorting) {
+      setFormMessage(message, '白区任务已接管摄像头，停止后可重新开启手势识别。');
+    } else if (gestureState.pending === 'start') {
       setFormMessage(message, '正在开启识别…');
     } else if (gestureState.pending === 'stop') {
       setFormMessage(message, '正在关闭识别…');
     } else if (status === 'ERROR') {
       setFormMessage(message, '识别异常，请检查摄像头占用情况', 'error');
     } else {
-      setFormMessage(message, running ? '识别运行中，画面每 300ms 刷新。' : '识别未开启。', running ? 'ok' : '');
+      const activeText = gestureState.control?.enabled ? '手势控制已开启，识别后直接执行。' : '仅识别手势，机械臂不联动。';
+      setFormMessage(message, running ? activeText : '识别未开启。', running ? 'ok' : '');
     }
   }
 
@@ -914,7 +919,7 @@ function renderGestureControl(gestureState) {
   const controlToggle = $('#gestureControlToggle');
   if (controlToggle) {
     controlToggle.textContent = enabled ? '关闭手势控制' : '开启手势控制';
-    controlToggle.disabled = Boolean(gestureState.controlPending);
+    controlToggle.disabled = Boolean(gestureState.pending || gestureState.controlPending || gestureState.whiteBusy || state.vision.gestureSort);
     controlToggle.classList.toggle('primary', !enabled);
     controlToggle.classList.toggle('danger', enabled);
   }
@@ -977,6 +982,25 @@ async function refreshGesture() {
       gestureState.fps = data.fps === null || data.fps === undefined || !Number.isFinite(fps) ? null : fps;
       gestureState.gesture = data.gesture || null;
       gestureState.control = data.control || null;
+      gestureState.whiteBusy = data.white_busy === true;
+      // Only follow an active board action. A PEACE classification or an old
+      // history entry must never start a second camera or issue a movement.
+      if (state.view === 'gesture') {
+        const vision = state.vision;
+        const handoff = data.sort_active === true && !vision.gestureSort;
+        vision.gestureSort = data.sort_active === true;
+        if (handoff) {
+          clearGestureFrame();
+          clearVisionFrame();
+          vision.camera = null;
+          vision.robot = null;
+          vision.message = '';
+          vision.autoSort.status = '';
+          switchView('vision');
+          $('#gestureSortStatus').scrollIntoView({ block: 'nearest' });
+          toast('已识别剪刀手，请立即撤手并远离机械臂。', 'info');
+        }
+      }
     }
   } catch (error) {
     gestureState.error = error.message || '手势状态获取失败';
@@ -988,14 +1012,14 @@ async function refreshGesture() {
 
 async function loadGestureFrame() {
   const gestureState = state.gesture;
-  if (gestureState.frameLoading) return;
+  if (gestureState.frameLoading || !gestureState.running || gestureState.whiteBusy || state.vision.gestureSort) return;
   gestureState.frameLoading = true;
   try {
     const response = await fetch(api.gestureFrameUrl(), { cache: 'no-store' });
     if (response.status === 204) return;
     if (!response.ok) throw new Error(`画面获取失败（HTTP ${response.status}）`);
     const blob = await response.blob();
-    if (!blob || !blob.size) return;
+    if (!blob?.size || state.view !== 'gesture' || !gestureState.running || gestureState.whiteBusy || state.vision.gestureSort) return;
     const url = URL.createObjectURL(blob);
     const previous = gestureState.frameUrl;
     gestureState.frameUrl = url;
@@ -1031,15 +1055,17 @@ function clearGestureFrame() {
 
 function startGesturePolling() {
   stopGesturePolling();
-  if (state.view !== 'gesture' || !state.autoRefresh) return;
+  if (state.view !== 'gesture') return;
+  const shouldPoll = () => state.view === 'gesture' && !document.hidden &&
+    (state.autoRefresh || state.gesture.control?.enabled || state.gesture.whiteBusy || state.vision.gestureSort);
   refreshGesture();
   loadGestureFrame();
   state.gesture.latestTimer = setInterval(() => {
-    if (state.view !== 'gesture' || !state.autoRefresh || document.hidden) return;
+    if (!shouldPoll()) return;
     refreshGesture();
   }, GESTURE_POLL_INTERVAL);
   state.gesture.frameTimer = setInterval(() => {
-    if (state.view !== 'gesture' || !state.autoRefresh || document.hidden) return;
+    if (!shouldPoll()) return;
     loadGestureFrame();
   }, GESTURE_FRAME_INTERVAL);
 }
@@ -1198,6 +1224,7 @@ function drawVisionDetections(detections) {
 
 function renderVision() {
   const vision = state.vision;
+  const sorting = vision.gestureSort;
   const camera = vision.camera || {};
   const running = Boolean(camera.running);
   const ready = String(camera.camera || '').toUpperCase() === 'READY';
@@ -1205,24 +1232,32 @@ function renderVision() {
   const badge = $('#visionStatusBadge');
   if (badge) {
     badge.className = `badge ${ready ? 'badge-gesture-running' : running ? 'badge-gesture-starting' : 'badge-gesture-stopped'}`;
-    badge.textContent = ready ? '摄像头已就绪' : running ? '启动中' : '未开启';
+    badge.textContent = ready ? '摄像头已就绪' : running ? '启动中' : sorting ? '切换中' : '未开启';
   }
 
   const white = camera.white;
   updateReview(white);
+  const phase = vision.message || camera.error || white?.phase || white?.error
+    || (running ? '等待白框内的稳定目标' : '正在切换摄像头，请立即撤手');
+  $('#gestureSortStatus').hidden = !sorting;
+  $('#gestureSortPhase').textContent = sorting
+    ? phase + (vision.robot ? ` · 已复核移走 ${vision.robot.auto_cycles || 0} 件` : '')
+    : '';
+  $('#visionPlaceholder').textContent = sorting ? phase : '暂无画面，请开启摄像头';
   $('#visionMsg').textContent = vision.message || '';
   const hint = $('#visionHint');
   if (hint) {
-    hint.textContent = camera.error
+    hint.textContent = sorting ? '请保持本页可见，运行或等待时请勿伸手'
+      : camera.error
       ? `摄像头异常：${camera.error}`
-       : !running ? '点击「开启摄像头」启动画面'
+      : !running ? '点击「开启摄像头」启动画面'
       : white?.phase || white?.error || (white?.outline?.length ? '白区已定位' : '等待白区定位');
   }
 
   const toggle = $('#visionToggle');
   if (toggle) {
-    toggle.disabled = Boolean(vision.inFlight || vision.robot?.busy || vision.autoSort.pending);
-    toggle.textContent = running ? '关闭摄像头' : '开启摄像头';
+    toggle.disabled = Boolean(sorting || vision.inFlight || !vision.robot || vision.robot.busy || vision.autoSort.pending);
+    toggle.textContent = running ? '关闭摄像头' : sorting ? '正在切换摄像头' : '开启摄像头并自动回位';
   }
 
   const latest = vision.latest || {};
@@ -1299,7 +1334,7 @@ function renderVision() {
 
   const auto = vision.autoSort;
   const robot = vision.robot;
-  const enabled = running && white?.enabled && robot && !robot.busy && !auto.pending && !robot.voice_control?.enabled;
+  const enabled = !sorting && running && white?.enabled && robot && !robot.busy && !auto.pending && !robot.voice_control?.enabled;
   $('#whiteView').disabled = !enabled;
   const stack = white?.fresh ? white.stack : null;
   const layers = Number.isInteger(stack?.layers) ? stack.layers : null;
@@ -1309,7 +1344,7 @@ function renderVision() {
     : stack?.ready ? '顶层 · ' + classLabel(stack.top) + (stack.detection?.source === 'apple_icon' ? '（苹果核图案匹配）' : '') + '，从上往下分拣'
     : stack?.blocked && !layers ? stack.reason || '等待确认堆叠高度'
     : stack && !layers ? stack.reason || '正在寻找积木接缝，请保持积木叠齐、静止'
-    : stack?.reason || (running ? '等待板端层数识别' : '开启相机后识别 1–4 层');
+    : stack?.reason || (running || sorting ? '等待板端层数识别' : '开启相机后识别 1–4 层');
   if (stack?.preview_xy && !stack.ready && !white.moving) {
     const [x, y] = stack.preview_xy;
     const error = stack.preview_error;
@@ -1319,11 +1354,15 @@ function renderVision() {
   $('#stackSort').disabled = !(enabled && stack?.ready && state.autoRefresh);
   const sortingStack = robot?.action === 'white_stack';
   $('#stackSort').textContent = sortingStack ? '自动分拣中' : '开启自动逐层分拣';
-  $('#stackGuide').textContent = sortingStack
+  $('#stackGuide').textContent = sorting
+    ? '剪刀手模式支持平铺积木或一堆叠齐的积木。每次返回观察位后重新识别。'
+    : sortingStack
     ? '每次回到观察位后，确认原堆减少一层再继续。运行中请勿伸手，需终止时点「停止当前动作」。'
     : '一次开启，自动适应 1–4 层。请保持自动刷新，人员离开机械臂活动范围。';
-  $('#whiteOnce').disabled = !(enabled && white.fresh && white.reachable);
+  const canPlan = white?.reachable || ['相邻积木过近','超出关节可达范围'].includes(white?.reason);
+  $('#whiteOnce').disabled = !(enabled && white.fresh && canPlan && white.outline?.length && !stack?.blocked && !(layers > 1));
   const autoBtn = $('#visionAutoSortBtn');
+  autoBtn.hidden = sorting;
   autoBtn.disabled = !auto.running && !(enabled && white.fresh && white.outline?.length && state.autoRefresh && !stack?.blocked && !(layers > 1));
   autoBtn.textContent = auto.running ? '关闭连续分拣' : '连续分拣';
   autoBtn.className = auto.running ? 'btn danger' : 'btn';
@@ -1338,7 +1377,17 @@ function renderVision() {
     target.classList.remove('blocked');
   }
   const last = robot?.last_sort;
-  $('#visionSortHint').textContent = auto.status || (robot?.busy
+  const decision = $('#pickDecision');
+  const ask = !robot?.busy && last?.confirm_id && last.confirm_id !== vision.dismissedPick;
+  decision.hidden = !ask;
+  if (ask) {
+    $('#pickReason').textContent = last.error;
+    $('#pickContinue').disabled = !(enabled && white.fresh && white.outline?.length && !white.error && (state.autoRefresh || last.resume === 'white_once'));
+    $('#pickContinue').textContent = {white_once:'再分拣一次',white_auto:'继续连续分拣',white_stack:'继续逐层分拣'}[last.resume] || '继续分拣';
+  }
+  $('#visionSortHint').textContent = sorting
+    ? '白框清空后仍会等待目标。需要调整积木时，请先停止分拣并确认机械臂完全静止。'
+    : auto.status || (robot?.busy
     ? `${white?.phase || '机械臂执行中'} · 已复核移走 ${robot.auto_cycles || 0} 件`
     : last?.error || (last?.removed ? `原位已清空 · ${classLabel(last.class_id)}，请核对是否入筐。`
     : '确认人员已离开活动范围、料筐就位后再分拣。'));
@@ -1348,12 +1397,15 @@ function renderVision() {
 async function refreshVision() {
   const vision = state.vision;
   if (vision.inFlight) return;
+  const wasSorting = vision.gestureSort;
   vision.inFlight = true;
   try {
     const [data, robot] = await Promise.all([
       api.visionStatus(),
       api.robotState().catch(() => null),
     ]);
+    // A request from an earlier visit must not undo a later camera handoff.
+    if (wasSorting !== vision.gestureSort) return;
     if (data) {
       vision.camera = data.camera || null;
       const white = data.camera?.white;
@@ -1367,7 +1419,14 @@ async function refreshVision() {
     }
     vision.robot = robot;
     vision.autoSort.running = robot?.action === 'white_auto';
-    vision.message = '';
+    if (robot) {
+      vision.gestureSort = robot.action === 'white_gesture';
+      if (wasSorting && !vision.gestureSort) {
+        vision.autoSort.status = robot.last_error || robot.last_sort?.error
+          || `剪刀手分拣已结束 · 已复核移走 ${robot.auto_cycles || 0} 件，请核对入筐情况。`;
+      }
+    }
+    vision.message = !robot && vision.gestureSort ? '正在核对机械臂状态，请勿靠近' : '';
   } catch (error) {
     vision.camera = null;
     vision.latest = null;
@@ -1383,7 +1442,7 @@ async function refreshVision() {
 async function runWhiteAction(action) {
   const vision = state.vision;
   const auto = vision.autoSort;
-  if (auto.pending) return;
+  if (auto.pending || vision.gestureSort) return;
   if (action === 'white_auto' && auto.running) {
     $('#visionStopBtn').click();
     return;
@@ -1393,7 +1452,8 @@ async function runWhiteAction(action) {
   const message = action === 'white_stack'
     ? '开启后将按最新层数自动抓取，无需再次确认。请确认使用 29 mm 积木、料筐就位、人员已离开活动范围。运行中请勿伸手。'
     : `${label}会让机械臂移动。请确认活动范围内无人、无障碍物，料筐已就位。`;
-  if (!window.confirm(message)) return;
+  const retryNotice = action === 'white_view' ? '' : ' 目标仍在原位时会自动重试一次，期间请勿伸手。';
+  if (!window.confirm(message + retryNotice)) return;
   auto.pending = true;
   auto.status = '';
   renderVision();
@@ -1411,14 +1471,14 @@ async function runWhiteAction(action) {
 
 async function loadVisionFrame() {
   const vision = state.vision;
-  if (vision.frameLoading) return;
+  if (vision.frameLoading || (vision.gestureSort && !vision.camera?.running)) return;
   vision.frameLoading = true;
   try {
     const response = await fetch(api.visionFrameUrl(), { cache: 'no-store' });
     if (response.status === 204) return;
     if (!response.ok) throw new Error(`画面获取失败（HTTP ${response.status}）`);
     const blob = await response.blob();
-    if (!blob || !blob.size) return;
+    if (!blob?.size || state.view !== 'vision' || (vision.gestureSort && !vision.camera?.running)) return;
     vision.frameBlob = blob;
     const url = URL.createObjectURL(blob);
     const previous = vision.frameUrl;
@@ -1471,15 +1531,18 @@ function clearVisionFrame() {
 
 function startVisionPolling() {
   stopVisionPolling();
-  if (state.view !== 'vision' || !state.autoRefresh) return;
-  refreshVision();
-  loadVisionFrame();
+  if (state.view !== 'vision') return;
+  // /vision/status is also the board's watchdog during a gesture sort.
+  const shouldPoll = () => state.view === 'vision' && !document.hidden &&
+    (state.autoRefresh || state.vision.gestureSort || state.vision.robot?.busy);
+  if (!document.hidden) refreshVision();
+  if (shouldPoll()) loadVisionFrame();
   state.vision.latestTimer = setInterval(() => {
-    if (state.view !== 'vision' || !state.autoRefresh || document.hidden) return;
+    if (!shouldPoll()) return;
     refreshVision();
   }, VISION_POLL_INTERVAL);
   state.vision.frameTimer = setInterval(() => {
-    if (state.view !== 'vision' || !state.autoRefresh || document.hidden) return;
+    if (!shouldPoll()) return;
     loadVisionFrame();
   }, VISION_FRAME_INTERVAL);
 }
@@ -1823,7 +1886,7 @@ function bindVisionControls() {
   if (toggle) {
     toggle.addEventListener('click', async () => {
       const vision = state.vision;
-      if (vision.inFlight) return;
+      if (vision.inFlight || vision.gestureSort || vision.robot?.busy) return;
       const running = Boolean(vision.camera && vision.camera.running);
       vision.inFlight = true;
       renderVision();
@@ -1834,7 +1897,7 @@ function bindVisionControls() {
           toast('已关闭摄像头');
         } else {
           await api.visionCameraStart();
-          toast('摄像头已开启，正在加载识别结果');
+          toast('摄像头就绪后机械臂将自动回位，请远离活动范围');
         }
       } catch (error) {
         toast(`操作失败：${error.message}`);
@@ -1853,20 +1916,33 @@ function bindVisionControls() {
     $('#stackSort').addEventListener('click', () => runWhiteAction('white_stack'));
   }
 
+  $('#pickEnd').addEventListener('click', () => {
+    state.vision.dismissedPick = state.vision.robot?.last_sort?.confirm_id;
+    renderVision();
+  });
+  $('#pickContinue').addEventListener('click', () => {
+    const last = state.vision.robot?.last_sort;
+    if (last?.confirm_id && ['white_auto','white_once','white_stack'].includes(last.resume)) {
+      runWhiteAction(last.resume);
+    }
+  });
   const stopBtn = $('#visionStopBtn');
   if (stopBtn) {
-    stopBtn.addEventListener('click', async () => {
-      stopBtn.disabled = true;
+    const sortStop = $('#gestureSortStop');
+    const stop = async () => {
+      stopBtn.disabled = sortStop.disabled = true;
       try {
         await api.robotStop();
         toast('已请求停止后续动作');
       } catch (error) {
         toast(`停止失败：${error.message}`);
       } finally {
-        stopBtn.disabled = false;
+        stopBtn.disabled = sortStop.disabled = false;
         await refreshVision();
       }
-    });
+    };
+    stopBtn.addEventListener('click', stop);
+    sortStop.addEventListener('click', stop);
   }
 }
 
@@ -1920,6 +1996,7 @@ async function refresh(manual = false) {
     renderAll();
     if (state.view === 'robot') refreshRobot();
     if (state.view === 'gesture') refreshGesture();
+    if (manual && state.view === 'vision') refreshVision();
   } catch (error) {
     state.online = false;
     renderConnection();
@@ -1994,16 +2071,18 @@ function bindRefresh() {
       if (state.view === 'gesture') startGesturePolling();
       if (state.view === 'vision') startVisionPolling();
       if (state.view === 'voice') startVoicePolling();
-    } else if (state.view === 'gesture') {
-      stopGesturePolling();
     } else if (state.view === 'vision') {
-      stopVisionPolling();
+      // The view timers check autoRefresh themselves. Keep the board
+      // heartbeat alive while a gesture-triggered action owns the camera.
+      renderVision();
     } else if (state.view === 'voice') {
       stopVoicePolling();
     }
   });
   document.addEventListener('visibilitychange', () => {
-    if (!document.hidden) refresh(false);
+    if (document.hidden) return;
+    if (state.view === 'vision' && state.vision.gestureSort) refreshVision();
+    refresh(false);
   });
 }
 
@@ -2227,7 +2306,7 @@ function bindGestureControls() {
 
   toggle.addEventListener('click', async () => {
     const gestureState = state.gesture;
-    if (gestureState.pending) return;
+    if (gestureState.pending || gestureState.controlPending || gestureState.whiteBusy || state.vision.gestureSort) return;
     const status = String(gestureState.status || '').toUpperCase();
     const running = gestureState.running || status === 'RUNNING' || status === 'STARTING';
     gestureState.pending = running ? 'stop' : 'start';
@@ -2244,10 +2323,7 @@ function bindGestureControls() {
         toast('手势识别已关闭', 'info');
       } else {
         await api.gestureStart();
-        gestureState.running = true;
-        gestureState.status = 'RUNNING';
-        gestureState.error = null;
-        toast('手势识别已开启', 'success');
+        toast('已请求开启手势识别，正在核对状态');
         startGesturePolling();
       }
     } catch (error) {
@@ -2264,17 +2340,19 @@ function bindGestureControls() {
   if (controlToggle) {
     controlToggle.addEventListener('click', async () => {
       const gestureState = state.gesture;
-      if (gestureState.controlPending) return;
+      if (gestureState.pending || gestureState.controlPending || gestureState.whiteBusy || state.vision.gestureSort) return;
       const enabled = Boolean(gestureState.control && gestureState.control.enabled);
       gestureState.controlPending = enabled ? 'stop' : 'start';
       renderGesture();
       try {
         if (enabled) {
-          await api.gestureControlStop();
+          const data = await api.gestureControlStop();
+          gestureState.control = data?.control || null;
           toast('手势控制已关闭', 'info');
         } else {
-          await api.gestureControlStart();
-          toast('手势控制已开启，比出手势即可驱动机械臂', 'success');
+          const data = await api.gestureControlStart();
+          gestureState.control = data?.control || null;
+          toast('请保持机械臂活动范围无人，做出剪刀手后立即撤手。');
           if (state.view === 'gesture') startGesturePolling();
         }
       } catch (error) {

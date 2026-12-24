@@ -1,4 +1,4 @@
-﻿﻿﻿﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """机械臂动作代理服务（仅标准库）。
 
@@ -66,22 +66,16 @@ P_ANY_INSPECT = [86, 118, 3, 2, 90]
 # 筐位角度取自课程 demo（Clamp_blocks / build.ipynb）实测可用的真值。
 P_PICK_TOP = P_TOP
 P_PICK_DOWN = P_BROWN
-P_BINS = {
-    "recyclable": [48, 48, 50, 8, 270],     # 蓝 -> p_Blue（手掰标定+底座微调至48，防磕主体框）
-    "hazardous":  [114, 22, 66, 56, 270],    # 红 -> p_Red
-    "kitchen":    [131, 50, 45, 10, 270],    # 绿 -> p_Green（手掰标定，防磕主体框）
-    "other":      [66, 23, 63, 56, 270],     # 黄 -> p_Yellow（底座66 + 高度降5°至s3=63，防磕/防弹）
-}
-
-
-# 任意位置分拣专用投放姿态（与固定分拣 P_BINS 完全分开，单独标定）
-# 蓝/绿在旧姿态会碰桌面/主体框，抬高 8°；黄/红保持原高度
+# 手动示教的四个投放位。第六轴由夹爪开合逻辑单独控制。
 ANY_BINS = {
-    "recyclable": [21, 44, 51, 9, 89],      # 蓝图标（12-16 机械臂位置变动后重示教）
-    "kitchen":    [146, 40, 60, 3, 89],      # 绿图标（12-16 机械臂位置变动后重示教）
-    "hazardous":  [50, 53, 21, 53, 89],      # 红图标（12-16 机械臂位置变动后重示教）
-    "other":      [132, 28, 72, 18, 89],     # 灰图标/其他垃圾（12-16 机械臂位置变动后重示教）
+    "recyclable": [36, 59, 21, 35, 89],
+    "hazardous": [46, 39, 39, 46, 89],
+    "kitchen": [140, 65, 12, 42, 89],
+    "other": [131, 41, 37, 47, 89]
 }
+
+# 固定点抓取沿用取件时的腕部旋转，避免搬运时翻转夹爪。
+P_BINS = {key: pose[:4] + [P_PICK_TOP[4]] for key, pose in ANY_BINS.items()}
 
 # 颜色识别已改为本地 YOLO（vision/realtime_detector.py）：开发机拉 5010 帧推理，
 # 结果通过 POST /vision/detection 回调写入下面的缓存；分拣时读缓存替代原 HSV 识别。
@@ -120,7 +114,7 @@ SORT_LABELS = {
     "kitchen": "厨余垃圾",
     "other": "其他垃圾",
 }
-HIDDEN_ACTIONS = {"auto_sort", "white_once", "white_stack", "white_red_once", "white_auto", "white_view"}
+HIDDEN_ACTIONS = {"auto_sort", "white_once", "white_stack", "white_red_once", "white_auto", "white_view", "white_gesture"}
 
 # 可选：若检测器仍回调 Java 后端（:8080/api/v1/vision/detections），把后端的
 # /api/v1/vision/latest 地址填在这里，robot_agent 在缓存为空/过期时会主动拉取，
@@ -470,6 +464,7 @@ class ArmController:
         "white_red_once": ("三层红块单次测试", "act_white_red_once", 0),
         "white_once": ("白区单次分拣", "act_white_once", 19),
         "white_auto": ("白区连续分拣", "act_white_auto", 0),
+        "white_gesture": ("剪刀手连续分拣", "act_white_gesture", 0),
         "home": ("归位", "act_home", 1),
         "dance": ("跳舞", "act_dance", 9),
         "stack": ("积木堆叠", "act_stack", 26),
@@ -595,7 +590,22 @@ class ArmController:
         log("自动分拣模式已关闭")
 
     def act_white_view(self):
-        WHITE.run(self, "white_view")
+        self.last_error = None
+        WHITE.check(self)
+        vision_start()
+        deadline = time.monotonic() + 8
+        first = None
+        while time.monotonic() < deadline:
+            WHITE.check(self)
+            health = _vision_health() or {}
+            seq = health.get("frame_count")
+            if health.get("status") == "READY" and isinstance(seq, int) and seq > 0:
+                if first is not None and seq > first:
+                    WHITE.run(self, "white_view")
+                    return
+                first = seq
+            self._wait(.1)
+        raise ValueError("相机未连续出帧，取消回位")
 
     def act_white_stack(self):
         WHITE.run(self, "white_stack")
@@ -605,6 +615,17 @@ class ArmController:
 
     def act_white_once(self):
         WHITE.run(self, "white_once")
+
+    def act_white_gesture(self):
+        # The gesture is consumed once. Do not re-arm it after stop or failure.
+        with _CAM_LOCK:
+            GCONTROL.stop()
+            voice = globals().get("VCONTROL")
+            if voice is not None:
+                voice.stop()
+            if WHITE is None:
+                raise ValueError("白区分拣模型不可用")
+            WHITE.run(self, "white_gesture")
 
     def act_white_auto(self):
         WHITE.run(self, "white_auto")
@@ -757,17 +778,31 @@ class ArmController:
 
 CTRL = ArmController()
 WHITE = None
-WHITE_ACTIONS = {"white_once", "white_stack", "white_red_once", "white_auto", "white_view", "sort_any"}
+WHITE_ACTIONS = {"white_once", "white_stack", "white_red_once", "white_auto", "white_view", "sort_any", "white_gesture"}
 GESTURE = None
+_gesture_init = threading.Lock()
 
 
 def gesture_worker():
     """懒加载：只有真正开启手势识别时才导入 cv2/mediapipe。"""
     global GESTURE
-    if GESTURE is None:
-        from gesture_service import GestureWorker
-        GESTURE = GestureWorker()
+    with _gesture_init:
+        if GESTURE is None:
+            from gesture_service import GestureWorker
+            GESTURE = GestureWorker()
     return GESTURE
+
+
+def release_gesture_camera():
+    # stop() only sets an event. The worker closes VideoCapture in finally.
+    if GESTURE is None:
+        return
+    GESTURE.stop()
+    deadline = time.monotonic() + 6
+    while GESTURE.is_running():
+        if time.monotonic() >= deadline:
+            raise RuntimeError("手势摄像头未能释放，取消切换")
+        time.sleep(.05)
 
 
 # ---------- 视觉：摄像头帧服务（复用 src/vision/camera_frame_server.py）----------
@@ -776,6 +811,7 @@ VISION_DIR = os.path.normpath(os.path.join(BASE_DIR, "..", "vision"))
 VISION_PORT = 5010
 _vision_proc = None
 _vision_lock = threading.Lock()
+_CAM_LOCK = threading.Lock()
 
 
 def _vision_health():
@@ -791,6 +827,8 @@ def _vision_health():
 def vision_start():
     global _vision_proc
     with _vision_lock:
+        if GESTURE is not None and GESTURE.is_running():
+            raise RuntimeError("手势摄像头尚未释放")
         if _vision_proc is not None and _vision_proc.poll() is None:
             return False
         if _vision_health() is not None:
@@ -815,15 +853,13 @@ def vision_stop():
         proc.terminate()
         try:
             proc.wait(3)
-        except Exception:
+        except subprocess.TimeoutExpired:
             proc.kill()
+            proc.wait(timeout=2)
         stopped = True
-    # 兜底：清理上一个 agent 实例遗留、当前拿不到句柄的帧服务
+    # Never kill an unrelated process just because it owns a port.
     if _vision_health() is not None:
-        subprocess.call(["fuser", "-k", "%d/tcp" % VISION_PORT],
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        time.sleep(0.5)
-        stopped = True
+        raise RuntimeError("分拣摄像头仍由其他帧服务占用，请先关闭该服务")
     if stopped:
         log("视觉帧服务已停止")
     return stopped
@@ -905,7 +941,7 @@ GESTURE_ACTION_MAP = {
     "FIST": "clamp_close",
     "OPEN_PALM": "clamp_open",
     "POINT_UP": "home",
-    "PEACE": "sort",
+    "PEACE": "white_gesture",
     "ROCK": "dance",
     "PINCH": "fold",
     "THUMBS_UP": "wave",
@@ -940,10 +976,13 @@ class GestureControl:
         with self._lock:
             if self.enabled:
                 return False
+            history = ((GESTURE.status_dict().get("gesture") or {}).get("history")
+                       if GESTURE is not None else None)
+            self._last_entry = ((history[-1].get("at"), history[-1].get("gesture_id"))
+                                if history else None)
             self.enabled = True
-            self._last_entry = None
-        self._stop.clear()
-        threading.Thread(target=self._loop, daemon=True).start()
+            stop = self._stop = threading.Event()
+        threading.Thread(target=self._loop, args=(stop,), daemon=True).start()
         log("手势控制已开启")
         return True
 
@@ -952,19 +991,29 @@ class GestureControl:
             if not self.enabled:
                 return False
             self.enabled = False
-        self._stop.set()
+            self._stop.set()
         log("手势控制已关闭")
         return True
 
-    def _loop(self):
-        while not self._stop.is_set():
+    def _loop(self, stop):
+        while not stop.is_set():
             try:
-                self._tick()
+                self._tick(stop)
             except Exception as exc:
                 log("手势控制循环异常: %s" % exc)
-            time.sleep(0.2)
+            stop.wait(.05)
 
-    def _tick(self):
+    def _tick(self, stop=None):
+        if not _CAM_LOCK.acquire(False):
+            return
+        try:
+            with self._lock:
+                if self.enabled and (stop is None or stop is self._stop):
+                    self._dispatch()
+        finally:
+            _CAM_LOCK.release()
+
+    def _dispatch(self):
         if GESTURE is None:
             return
         gesture = (GESTURE.status_dict().get("gesture") or {})
@@ -981,7 +1030,7 @@ class GestureControl:
         action = GESTURE_ACTION_MAP.get(gid)
         if not action:
             return
-        if conf < CONTROL_MIN_CONF:
+        if not CONTROL_MIN_CONF <= conf <= 1:
             log("手势 %s 置信度 %.2f 低于门限，忽略" % (gid, conf))
             return
         now = time.time()
@@ -1030,6 +1079,8 @@ GCONTROL = GestureControl(CTRL)
 def gesture_status():
     status = gesture_worker().status_dict()
     status["control"] = GCONTROL.status()
+    status["sort_active"] = CTRL.current == "white_gesture"
+    status["white_busy"] = CTRL.current in WHITE_ACTIONS
     return status
 
 
@@ -1068,6 +1119,7 @@ class Handler(BaseHTTPRequestHandler):
         elif path == "/gesture/latest":
             status = gesture_worker().status_dict()
             self._send(200, {
+                "sort_active": CTRL.current == "white_gesture",
                 "status": status["status"],
                 "running": status["running"],
                 "error": status["error"],
@@ -1102,10 +1154,13 @@ class Handler(BaseHTTPRequestHandler):
             body = json.loads(raw.decode("utf-8")) if raw else {}
         except Exception:
             body = {}
+        switching = path in ("/gesture/control/start", "/voice/control/start",
+                             "/gesture/start", "/vision/stop", "/vision/start", "/pose")
+        if switching and not _CAM_LOCK.acquire(False):
+            self._send(409, {"error": "camera busy", "action": CTRL.current})
+            return
         try:
-            if CTRL.current in WHITE_ACTIONS and path in (
-                    "/gesture/control/start", "/voice/control/start", "/gesture/start",
-                    "/vision/stop", "/vision/start"):
+            if switching and CTRL.current in WHITE_ACTIONS:
                 self._send(409, {"error": "busy", "action": CTRL.current})
                 return
             if path == "/gesture/start":
@@ -1116,6 +1171,8 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/gesture/stop":
                 GCONTROL.stop()
+                if CTRL.current == "white_gesture":
+                    CTRL.stop()
                 gesture_worker().stop()
                 self._send(202, {"status": "STOPPING", "control_enabled": GCONTROL.enabled})
                 return
@@ -1132,14 +1189,17 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path == "/gesture/control/stop":
                 GCONTROL.stop()
+                if CTRL.current == "white_gesture":
+                    CTRL.stop()
                 self._send(202, {"status": "STOPPED", "control": GCONTROL.status()})
                 return
             if path == "/vision/start":
                 GCONTROL.stop()
-                if GESTURE is not None:
-                    GESTURE.stop()
+                release_gesture_camera()
                 if WHITE is not None:
-                    vision_start()
+                    if not CTRL.start("white_view"):
+                        self._send(409, {"error": "busy", "action": CTRL.current})
+                        return
                     self._send(202, {"status": "STARTED", "inspect": False, "vision": vision_status()})
                     return
                 if CTRL.start("inspect"):
@@ -1212,6 +1272,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
             if path.startswith("/actions/"):
                 name = path[len("/actions/"):]
+                if name == "white_gesture":
+                    self._send(403, {"error": "请通过手势控制触发剪刀手"})
+                    return
                 if name.startswith("white_") and WHITE is None:
                     self._send(503, {"error": "white_sort model unavailable"})
                     return
@@ -1226,6 +1289,9 @@ class Handler(BaseHTTPRequestHandler):
             self._send(404, {"error": "not found", "path": path})
         except Exception as exc:
             self._send(500, {"error": "%s: %s" % (type(exc).__name__, exc)})
+        finally:
+            if switching:
+                _CAM_LOCK.release()
 
 
 class VisionReceiverHandler(BaseHTTPRequestHandler):
@@ -1308,6 +1374,7 @@ if __name__ == "__main__":
     if os.path.isfile(os.path.join(BASE_DIR,"models","block-full-v4-corners-best.onnx")):
         from white_sort import Workspace
         WHITE = Workspace(sys.modules[__name__])
+        WHITE.preload()
     log("robot_agent 启动 port=%d dry_run=%s" % (PORT, DRY_RUN))
     ThreadingHTTPServer(("0.0.0.0", PORT), Handler).serve_forever()
 

@@ -5,6 +5,23 @@ from src.control.white_sort.stack import Stack, trajectory, matches
 from src.control.white_sort.detector import config
 
 
+def test_separate_floor_cubes_vs_stacked_faces():
+    from src.control.white_sort.stack import separate_cubes
+    blue = dict(xy_mm=[11,271.8], bbox_px=[248,67,178,178], confidence=.92, reachable=True)
+    red = dict(xy_mm=[-1.6,201.4], bbox_px=[219,288,167,192], confidence=.94, reachable=True)
+    data = dict(outline=[[1,1]], detections=[blue, red])
+    with patch('src.control.white_sort.stack.estimate', return_value=2):
+        result = Stack().observe(np.full((480,640,3),210,np.uint8), data,config(),1)
+    assert result['layers']==1 and not result['blocked'] and not result['ready']
+    red.update(xy_mm=[-19.9,243.7],bbox_px=[132,154,174,190],
+               reachable=False,reason='相邻积木过近')
+    assert separate_cubes(data,config()) and not red['reachable']
+    red.update(bbox_px=[240,215,174,190],xy_mm=[10,230])
+    assert not separate_cubes(data,config())
+    red.update(bbox_px=[219,288,167,192],confidence=.4)
+    assert not separate_cubes(data,config())
+
+
 def test_near_four_layer_seams_and_occlusion():
     from src.control.white_sort.stack import tall_profile
     img = np.full((480,640,3),210,np.uint8)
@@ -55,7 +72,7 @@ def test_scene_change_resets_stability():
     assert not scene.update(image,5)
 
 
-def test_same_stack_does_not_trigger_repeated_attempts():
+def test_same_stack_retries_once_then_requires_confirmation():
     from unittest.mock import Mock
     from src.control.white_sort.stack import run_stack
     import pytest
@@ -70,9 +87,9 @@ def test_same_stack_does_not_trigger_repeated_attempts():
     advance(0)
     ctrl._wait.side_effect = advance
     with patch('src.control.white_sort.stack.time.monotonic',side_effect=lambda:clock[0]):
-        with pytest.raises(ValueError,match='30'):
+        with pytest.raises(ValueError,match='重试后'):
             run_stack(ws,ctrl)
-    ws.cycle.assert_called_once()
+    assert ws.cycle.call_count == 2
 
 
 def test_last_blue_cube_shifted_after_second_pick():

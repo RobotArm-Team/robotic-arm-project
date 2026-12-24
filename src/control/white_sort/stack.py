@@ -404,6 +404,30 @@ def stack_anchor(im, items):
     return int((cols[0]+cols[-1])//2), c, a, b
 
 
+def separate_cubes(data, cfg):
+    """Positive evidence for distinct table objects, independent of pick clearance."""
+    boxes = data.get('detections', [])
+    if len(boxes) < 2 or not data.get('outline') or data.get('error'):
+        return False
+    for i, obj in enumerate(boxes):
+        x,y,w,h = obj['bbox_px']
+        if (obj.get('confidence',0) < .75 or not obj.get('xy_mm')
+                or not (85 <= w <= 228 and 100 <= h <= 245 and .72*w <= h <= 1.53*w)
+                or y <= 2 or (not obj.get('reachable') and obj.get('reason') != '相邻积木过近')):
+            return False
+        for other in boxes[:i]:
+            a,b,c,d = other['bbox_px']
+            dx = abs(x+w/2-a-c/2)
+            gap = max(y-b-d, b-y-h)
+            u,v = np.subtract(obj['xy_mm'],other['xy_mm'])
+            if hypot(u,v) < cfg['cube']*1.2:
+                return False
+            if not ((gap >= 14 and abs(v) >= cfg['cube']*1.5)
+                    or (dx >= .62*max(w,c) and abs(u) >= cfg['cube'])):
+                return False
+    return True
+
+
 class Stack:
     def __init__(self):
         self.samples = deque(maxlen=5)
@@ -414,6 +438,13 @@ class Stack:
 
     def observe(self, im, data, cfg, stamp, detector=None):
         anchor = stack_anchor(im, data['detections']) if data.get('outline') else None
+        if not anchor and separate_cubes(data, cfg):
+            self.samples.clear()
+            self.single_points.clear()
+            self.anchor = None
+            self.offset = 0
+            return dict(raw=1, layers=1, ready=False, blocked=False,
+                        reason='多块平铺，请使用单次或连续分拣')
         if (anchor is None) != (self.anchor is None) or (anchor and
                 hypot(anchor[0]-self.anchor[0], anchor[1]-self.anchor[1]) > 12):
             self.samples.clear()
@@ -495,7 +526,7 @@ class Stack:
                             return True
                 return False
             boxes = [o for o in (data.get('detections') or []) if o.get('confidence', 0) >= .5]
-            if not _stacked_pair(boxes):
+            if len(boxes) >= 2 and not _stacked_pair(boxes):
                 return dict(raw=1,layers=1,ready=False)
             self.samples.clear()
             self.single_points.clear()
@@ -526,7 +557,7 @@ class Stack:
             n = 'unknown'
         # 单块场景：只有高度粗估、没有任何接缝证据时按 1 层处理，
         # 避免阴影/反光把单独一块积木误判成 2 层。
-        if (n != 1 and not profile and len(data.get('detections') or []) == 1
+        if (n == 'unknown' and not tall and not profile and len(data.get('detections') or []) == 1
                 and getattr(self, 'single_guard', True)):
             n = 1
         target = None
@@ -705,10 +736,11 @@ class SceneChanged(Exception):
     """Abort only the pending plan before the first servo write."""
 
 
-def run_stack(ws,ctrl,red_once=False):
+def run_stack(ws,ctrl,red_once=False,gesture=False):
     previous = None
+    retried = False
     while True:
-        ws.verify(ctrl,ws.cfg['observe'],3)
+        ws.verify(ctrl,ws.cfg.get('settled_observe',ws.cfg['observe']),3)
         start = time.monotonic()
         ws.phase = '自动识别当前层数与顶层'
         anchor = None
@@ -719,6 +751,9 @@ def run_stack(ws,ctrl,red_once=False):
         while True:
             ws.check(ctrl)
             now = time.monotonic()
+            if gesture:
+                from .gesture_sort import check_page, isolated_stack
+                check_page(ws)
             if now-ws.last_poll>3:
                 raise ValueError('页面已断开，停止逐层分拣')
             if now-start>30:
@@ -730,16 +765,22 @@ def run_stack(ws,ctrl,red_once=False):
                 seen.add(view.get('frame_id'))
                 valid = (view.get('outline') and not view.get('error')
                          and item.get('steady',False))
-                if valid and item.get('ready'):
+                if gesture and previous is None and valid and not isolated_stack(view):
+                    return
+                if valid and item.get('ready') and (not gesture or isolated_stack(view)):
                     empty = 0
                     if not anchor or not matches(anchor,item):
                         anchor,first,count = item,stamp,0
                     count += 1
                     ws.phase = '正在核对 %d 层 · 等待画面稳定' % item['layers']
-                    if previous and (item['layers'] != previous['layers']-1 or
+                    repeat = bool(previous and matches(previous,item))
+                    if previous and not repeat and (item['layers'] != previous['layers']-1 or
                                      np.linalg.norm(np.subtract(item['xy_mm'],previous['xy_mm'])) > 8):
                         ws.phase = '等待原堆减少一层，位置或高度异常时暂停'
                     elif count>=5 and stamp-first>=2:
+                        if repeat and retried:
+                            from .gesture_sort import ConfirmContinue
+                            raise ConfirmContinue('逐层抓取重试后，原顶块仍在')
                         if red_once and (item['layers'] != 3 or item['top'] != 'hazardous'
                                 or hypot(item['xy_mm'][0]-1.6,item['xy_mm'][1]-232.5)>4):
                             raise ValueError('三层红块测试目标不符')
@@ -757,6 +798,7 @@ def run_stack(ws,ctrl,red_once=False):
                             continue
                         if previous and item['layers']==previous['layers']-1:
                             ctrl.auto_cycles += 1
+                        retried = repeat
                         previous = item
                         break
                 else:

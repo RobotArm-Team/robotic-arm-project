@@ -9,7 +9,7 @@ import cv2
 import numpy as np
 
 from .geometry import find_mat
-from .kinematics import plan
+from .kinematics import fk, plan
 
 HERE = Path(__file__).resolve().parent
 
@@ -62,6 +62,79 @@ LABELS = ('recyclable', 'hazardous', 'kitchen', 'other')
 
 def config():
     return json.loads((HERE/'calibration.json').read_text(encoding='utf-8'))
+
+
+def neighbor_blocks(item, other, cfg):
+    """Check the approach axis of the calibrated wrist (servo 5 at 90°)."""
+    x, y = item['xy_mm']
+    u, v = other['xy_mm']
+    distance = np.hypot(u-x, v-y)
+    if distance >= 50:
+        return False
+    # Only relax the old 50 mm exclusion for two well-localized flat cubes.
+    if not reliable_pair(item, other):
+        return True
+    radius = np.hypot(x,y)
+    if radius < 1:
+        return True
+    # The jaws sweep laterally. Project separation along the arm, allowing
+    # the neighbour any rotation. 24 mm is an estimate, not measured tooling.
+    depth = abs((u-x)*x + (v-y)*y) / radius
+    keepout = cfg['cube']/np.sqrt(2) + cfg.get('finger_depth_mm', 24)/2 + 6
+    return bool(depth < keepout)
+
+
+def reliable_pair(item, other):
+    for obj in (item, other):
+        a, b, w, h = obj['bbox_px']
+        if (obj['confidence'] < .75 or min(a,b,640-a-w,480-b-h) <= 2
+                or not 50 <= w <= 228 or not 45 <= h <= 270):
+            return False
+    return True
+
+
+def near_offset(item, other, cfg):
+    """Keep the jaw sweep on the base side of a diagonal pair."""
+    if not reliable_pair(item, other):
+        return None
+    point, obstacle = map(lambda o: np.array(o['xy_mm']), (item, other))
+    radius = np.linalg.norm(point)
+    if (not 39 <= np.linalg.norm(point-obstacle) < 50
+            or radius >= np.linalg.norm(obstacle) or radius < 1):
+        return None
+    depth = cfg.get('finger_depth_mm', 24)
+    clearance = cfg['cube']/np.sqrt(2) + depth/2 + 6
+    forward = cfg['grasp_forward_mm']
+    for offset in np.arange(1, cfg['cube']/2+.01, .5):
+        path = plan(*(point*(1+(forward-offset)/radius)), cfg)
+        if not path:
+            continue
+        for q in np.linspace(path['above'], path['pick'], 21):
+            tip = np.array(fk(q,cfg)[:2])
+            r = np.linalg.norm(tip)
+            if r < 1 or obstacle @ (tip/r) - (r-forward) < clearance:
+                break
+        else:
+            # Retain at least 11 mm of longitudinal finger contact.
+            if np.linalg.norm(point-tip*(1-forward/r)) <= cfg['cube']/2+depth/2-11:
+                return float(offset)
+    return None
+
+
+def check_neighbors(items, cfg):
+    pair = len(items)==2 and all(o['reachable'] for o in items)
+    for item in items:
+        if not item['reachable']:
+            continue
+        for other in items:
+            if other is item or 'xy_mm' not in other or not neighbor_blocks(item, other, cfg):
+                continue
+            offset = near_offset(item, other, cfg) if pair else None
+            if offset:
+                item.update(near_offset_mm=offset, reason='近侧夹取')
+            else:
+                item.update(reachable=False, reason='相邻积木过近')
+            break
 
 
 class Detector:
@@ -235,13 +308,7 @@ class Detector:
             else:
                 item['reachable'] = True
         items = result['detections']
-        for item in items:
-            if not item['reachable']:
-                continue
-            x,y = item['xy_mm']
-            if any(other is not item and 'xy_mm' in other and
-                   np.hypot(x-other['xy_mm'][0],y-other['xy_mm'][1]) < 50 for other in items):
-                item.update(reachable=False,reason='相邻积木过近')
+        check_neighbors(items, self.cfg)
         items.sort(key=lambda i:(not i['reachable'], (i['center_px'][0]-320)**2+(i['center_px'][1]-240)**2))
         result['inference_ms'] = round((time.monotonic()-started)*1000)
         if items:

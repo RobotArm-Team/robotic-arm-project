@@ -6,12 +6,13 @@ import time
 from .detector import Detector, MODEL, config, cv2, np
 from .kinematics import corner_weight, plan
 
-ACTIONS = {'white_view', 'white_once', 'white_auto', 'sort_any'}
+ACTIONS = {'white_view', 'white_once', 'white_auto', 'white_gesture', 'sort_any'}
 
 
 def same_target(a, b):
     return (a and b and a.get('reachable') and b.get('reachable')
             and a['class_id'] == b['class_id']
+            and bool(a.get('near_offset_mm')) == bool(b.get('near_offset_mm'))
             and math.dist(a['xy_mm'], b['xy_mm']) < 5)
 
 
@@ -63,15 +64,37 @@ class Workspace:
         self.agent = agent
         self.cfg = config()
         self.last_poll = 0
+        self.last_poll_gap = 0
         self.snapshot = (0, {})
         self.phase = ''
         self.moving = False
         self.lock = threading.Lock()
         self.worker = None
+        self._model_lock = threading.Lock()
+        self._detector = None
+
+    def detector(self):
+        with self._model_lock:
+            if self._detector is None:
+                self._detector = Detector(self.cfg)
+            return self._detector
+
+    def preload(self):
+        # Load ONNX and compute the reach envelope once, without opening a camera.
+        def load():
+            start = time.monotonic()
+            try:
+                self.detector()
+                self.agent.log('白区模型预加载完成 %.2fs' % (time.monotonic()-start))
+            except Exception as exc:
+                self.agent.log('白区预加载失败，打开相机时重试 %s' % exc)
+        threading.Thread(target=load, name='white-preload', daemon=True).start()
 
     def status(self, online):
         now = time.monotonic()
         if online:
+            if now-self.last_poll > 3:
+                self.last_poll_gap = now
             self.last_poll = now
             with self.lock:
                 if self.worker is None or not self.worker.is_alive():
@@ -99,11 +122,11 @@ class Workspace:
                 scene = SceneCheck()
                 previous = None
                 history.clear()
-                time.sleep(.2)
+                time.sleep(.06 if self.moving else .2)
                 continue
             try:
                 if detector is None:
-                    detector = Detector(self.cfg)
+                    detector = self.detector()
                 health = self.agent._vision_health() or {}
                 seq = health.get('frame_count')
                 if health.get('status') != 'READY' or not isinstance(seq,int):
@@ -140,7 +163,8 @@ class Workspace:
                         history.clear()
                     last = stamp
                     self.snapshot = stamp, confirmed_view(data, history)
-                time.sleep(.08)
+                # Inference already spans multiple camera frames. The seq guard
+                # above throttles polling when the camera has not advanced.
             except Exception as e:
                 stack = Stack()
                 scene = SceneCheck()
@@ -197,65 +221,54 @@ class Workspace:
             if feedback is None or abs(feedback-target) > (16 if closed else 5):
                 raise ValueError('夹爪角度反馈异常，已停止后续动作')
 
-    def acquire(self, ctrl, auto):
-        self.phase = '正在核对目标位置'
-        self.verify(ctrl,self.cfg['observe'],3)
-        start = time.monotonic()
-        last_id, anchor, count = None, None, 0
-        while time.monotonic()-start < (25 if auto else 6):
-            self.check(ctrl)
-            now = time.monotonic()
-            if now-self.last_poll > 3:
-                raise ValueError('分拣页面已断开，停止取件')
-            stamp, data = self.snapshot
-            if stamp > start and data.get('error'):
-                raise ValueError(data['error'])
-            if stamp > start and data.get('frame_id') != last_id and now-stamp < 1.2:
-                last_id = data.get('frame_id')
-                if not data.get('reachable'):
-                    count, anchor = 0, None
-                    self.phase = data.get('reason','等待可抓取的积木')
-                else:
-                    if not same_target(anchor,data):
-                        anchor, count = data, 0
-                    count += 1
-                    if count >= 3:
-                        return data
-            if now-max(stamp,start) > 2.5:
-                raise ValueError('相机或推理超时，已停止')
-            ctrl._wait(.08)
-        raise ValueError('等待超时，未找到连续三帧稳定且可达的目标')
-
-    def cycle(self, ctrl, item, stack_path=None):
-        from .stack import matches
-        cls = item['class_id']
+    def flat_path(self, item):
         # 抓取点整体沿底座→目标方向外移，补偿实机偏短（靠近底座）的系统误差。
         px, py = item['xy_mm']
-        fwd = self.cfg.get('grasp_forward_mm', 0)
+        fwd = self.cfg.get('grasp_forward_mm', 0) - item.get('near_offset_mm', 0)
         if fwd:
             radius = math.hypot(px, py)
             if radius > 1:
                 px, py = px + fwd*px/radius, py + fwd*py/radius
-        path = stack_path or plan(px, py, self.cfg)
+        return plan(px, py, self.cfg)
+
+    def cycle(self, ctrl, item, stack_path=None):
+        from .stack import matches
+        cls = item['class_id']
+        path = stack_path or self.flat_path(item)
         if not path or cls not in self.agent.ANY_BINS:
             raise ValueError('抓取或料筐位置无效')
-        self.verify(ctrl,self.cfg['observe'],3)
+        self.verify(ctrl,self.cfg.get('settled_observe',self.cfg['observe']),3)
         stamp, current = self.snapshot
-        if stack_path:
+        gesture = getattr(ctrl, 'current', None) == 'white_gesture'
+        if stack_path or gesture or getattr(ctrl,'current',None) in ('white_auto','white_once','sort_any'):
             from .stack import SceneCheck, SceneChanged
             current_item = current.get('stack',{})
             scene_stamp,reference = getattr(self,'last_scene',(None,None))
-            if (scene_stamp!=stamp or not current_item.get('steady') or not matches(item,current_item)
+            match = matches(item,current_item) if stack_path else any(
+                same_target(item, obj) for obj in current.get('detections', []))
+            if (scene_stamp!=stamp or not current_item.get('steady') or not match
                     or time.monotonic()-stamp>1.6 or not current.get('outline') or current.get('error')):
                 raise SceneChanged()
+            if gesture and stack_path:
+                from .gesture_sort import isolated_stack
+                if not isolated_stack(current):
+                    raise SceneChanged()
             jpeg = self.agent.vision_frame()
             image = cv2.imdecode(np.frombuffer(jpeg,np.uint8),cv2.IMREAD_COLOR) if jpeg else None
             if (image is None or image.shape!=(480,640,3) or time.monotonic()-stamp>1.6
                     or SceneCheck.changed(reference,SceneCheck.thumbnail(image))):
                 raise SceneChanged()
             self.check(ctrl)
+            if gesture:
+                from .gesture_sort import check_page
+                check_page(self)
         elif time.monotonic()-stamp>1.2 or not same_target(item,current):
             raise ValueError('目标已变化，取消抓取')
+        if not stack_path and item.get('near_offset_mm'):
+            item = next(obj for obj in current['detections'] if same_target(item, obj))
+            path = self.flat_path(item)
+            if not path:
+                raise ValueError('近侧轨迹失效')
         self.moving = True
         self.snapshot = 0, {}
         self.phase = '正在抓取' + self.agent.SORT_LABELS[cls]
@@ -265,7 +278,7 @@ class Workspace:
         self.move(ctrl,high,1450)
         self.move(ctrl,path['above'],1450)
         self.agent.log('白区抓取 xy=%s 目标=%s' % (item['xy_mm'], path['pick']))
-        diagonal = bool(stack_path) or corner_weight(*item['xy_mm'], self.cfg) > .4
+        diagonal = bool(stack_path or item.get("near_offset_mm")) or corner_weight(*item['xy_mm'], self.cfg) > .4
         # Only the calibrated far-right trajectory has a validated lift waypoint.
         far_right = (path['pick'] == [76, 4, 61, 92, 90] and
                      path['above'] == [76, 20, 46, 95, 90])
@@ -300,12 +313,64 @@ class Workspace:
         self.clamp(ctrl,False)
         self.move(ctrl,raised,1250)
         self.move(ctrl,[85,80,60,50,90],1300)
-        self.move(ctrl,self.cfg['observe'],1450)
-        if stack_path and self.cfg['observe'] == [83,124,2,1,90]:
-            # Approach the stack view from below to take up shoulder backlash.
-            self.move(ctrl,[83,126,2,1,90],900)
-        ctrl._wait(.45)
+        self.observe_pose(ctrl, compensate=bool(stack_path or self.cfg.get('empty_view_px')))
         self.moving = False
+
+    def check_view(self, ctrl):
+        from .geometry import find_mat, rectify
+        self.phase = '核对白区观察位'
+        reference = rectify(self.cfg.get('return_view_px',self.cfg['empty_view_px']))
+        previous = None
+        last = (self.agent._vision_health() or {}).get('frame_count')
+        reason = '未收到连续新帧'
+        for _ in range(8):
+            ctrl._wait(.1)
+            self.check(ctrl)
+            health = self.agent._vision_health() or {}
+            seq = health.get('frame_count')
+            if health.get('status') != 'READY' or seq is None:
+                raise ValueError('观察位相机未就绪')
+            if seq == last:
+                continue
+            last = seq
+            jpeg = self.agent.vision_frame()
+            im = cv2.imdecode(np.frombuffer(jpeg,np.uint8),cv2.IMREAD_COLOR) if jpeg else None
+            if im is None:
+                raise ValueError('观察位取帧失败')
+            try:
+                corners = find_mat(im,self.cfg).corners
+                delta = np.linalg.norm(corners-reference,axis=1).max()
+                if delta > 24:
+                    raise ValueError('白框偏离观察位 %.1f 像素' % delta)
+                if previous is not None and np.linalg.norm(corners-previous,axis=1).max() < 6:
+                    self.agent.log('观察位连续两帧通过，最大角点偏差 %.1f px' % delta)
+                    return None
+                previous = corners
+            except ValueError as exc:
+                previous = None
+                reason = str(exc)
+        return reason
+
+    def observe_pose(self, ctrl, duration=2000, compensate=True):
+        self.phase = '回到白区观察位'
+        self.moving = True
+        self.snapshot = 0, {}
+        self.move(ctrl,self.cfg['observe'],duration)
+        if compensate and self.cfg.get('settled_observe'):
+            # Approach the calibrated view from below to take up shoulder backlash.
+            self.move(ctrl,self.cfg['settled_observe'],900)
+            if self.cfg.get('empty_view_px') and not self.agent.DRY_RUN:
+                ctrl._wait(.25)
+                reason = self.check_view(ctrl)
+                if reason:
+                    self.agent.log('观察位首次复核失败，重新靠位一次 '+reason)
+                    self.phase = '重新对准白区观察位'
+                    self.move(ctrl,self.cfg['observe'],900)
+                    self.move(ctrl,self.cfg['settled_observe'],900)
+                    ctrl._wait(.25)
+                    reason = self.check_view(ctrl)
+                    if reason:
+                        raise ValueError('观察位复核失败，停止取件：'+reason)
 
     def run(self, ctrl, name):
         ctrl.auto_cycles = 0
@@ -313,13 +378,11 @@ class Workspace:
         ctrl.last_sort = None
         try:
             self.check(ctrl)
+            if name == 'white_gesture':
+                from .gesture_sort import run_gesture
+                return run_gesture(self, ctrl)
             if name == 'white_view':
-                self.phase = '恢复白区观察位'
-                self.moving = True
-                self.snapshot = 0, {}
-                self.move(ctrl,self.cfg['observe'],2000)
-                if self.cfg.get('empty_view_px') and self.cfg['observe']==[83,124,2,1,90]:
-                    self.move(ctrl,[83,126,2,1,90],900)
+                self.observe_pose(ctrl, compensate=bool(self.cfg.get('empty_view_px')))
                 return
             if name == 'white_red_once':
                 from .stack import run_stack
@@ -327,53 +390,18 @@ class Workspace:
             if name == 'white_stack':
                 from .stack import run_stack
                 return run_stack(self,ctrl)
-            auto = name == 'white_auto'
-            for _ in range(10 if auto else 1):
-                data = self.acquire(ctrl,auto)
-                self.cycle(ctrl,data)
-                # 每次分拣后显式执行一遍“回到白区观察位”（含从下方逼近消回差），保证下一轮识别视角一致。
-                self.phase = '回到白区观察位'
-                self.move(ctrl,self.cfg['observe'],2000)
-                if self.cfg.get('empty_view_px') and self.cfg['observe'] == [83,124,2,1,90]:
-                    self.move(ctrl,[83,126,2,1,90],900)
-                ctrl._wait(.3)
-                self.phase = '核对原抓取位置'
-                # A disappearing target is evidence of removal, not proof of bin arrival.
-                start = time.monotonic()
-                frames = set()
-                while time.monotonic()-start < 6:
-                    try:
-                        self.check(ctrl)
-                    except self.agent.StopRequested:
-                        raise
-                    except Exception:
-                        # 抓取刚结束、画面短暂遮挡/未稳定时继续等，不要直接终止连续分拣。
-                        ctrl._wait(.12)
-                        continue
-                    stamp, view = self.snapshot
-                    if stamp > start and view.get('outline') and not view.get('error'):
-                        frames.add(view['frame_id'])
-                        if any(math.dist(a['xy_mm'],data['xy_mm']) < 18 for a in view['_obstacles']):
-                            raise ValueError('原位置仍有目标，请检查夹爪和投放情况')
-                        if len(frames)>=3:
-                            break
-                    ctrl._wait(.12)
-                else:
-                    # 复核窗口内没拿到足够清晰的画面时不再终止连续分拣，按已取走继续。
-                    self.agent.log('白区复核未取得足够画面，继续下一块')
-                ctrl.auto_cycles += 1
-                ctrl.last_sort = dict(ok=True, class_id=data['class_id'], xy_mm=data['xy_mm'],
-                                      label=self.agent.SORT_LABELS[data['class_id']], removed=True)
+            from .gesture_sort import run_flat
+            return run_flat(self, ctrl, auto=name == 'white_auto')
         except self.agent.StopRequested:
             ctrl.last_sort = dict(ok=False,error='已停止继续下发动作')
             raise
         except Exception as e:
+            from .gesture_sort import ConfirmContinue
             ctrl.last_sort = dict(ok=False,error=str(e))
-            # 无论失败在哪一步，都尽量把机械臂送回白区观察位，避免遮挡下一轮识别。
-            try:
-                self.move(ctrl,self.cfg['observe'],1800)
-            except Exception:
-                pass
+            if isinstance(e, ConfirmContinue):
+                resume = 'white_auto' if name=='white_gesture' else 'white_once' if name=='sort_any' else name
+                ctrl.last_sort.update(confirm_id=str(time.time_ns()), resume=resume)
+            # Never undo the calibrated shoulder approach on a failed check.
             raise
         finally:
             self.moving = False

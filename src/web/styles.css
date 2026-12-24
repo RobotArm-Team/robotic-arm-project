@@ -1684,6 +1684,9 @@ code {
 }
 
 /* ---------- 手势控制机械臂 ---------- */
+#view-gesture .gesture-preview + .panel-desc,
+#view-gesture .gesture-footer + .panel-desc { margin-top: 12px; }
+#gestureMsg { flex-basis: 100%; }
 .gesture-control-actions {
   display: flex;
   align-items: center;
@@ -1708,6 +1711,20 @@ code {
 }
 
 /* ---------- 垃圾分拣 ---------- */
+.gesture-sort-status:not([hidden]) {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  background: #ecf8f5;
+  border: 1px solid #bee5dc;
+  border-radius: 12px;
+  color: #08685c;
+}
+#gestureSortPhase { font-size: 13px; margin-top: 4px; line-height: 1.6; }
+#visionAutoSortBtn[hidden] { display: none; }
 .vision-subhead {
   display: flex;
   align-items: baseline;
