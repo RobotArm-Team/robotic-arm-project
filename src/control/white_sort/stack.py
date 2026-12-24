@@ -15,11 +15,11 @@ except ModuleNotFoundError:
     from tools.estimate_stack_height import estimate
 
 
-def trajectory(x, y, n, cfg, drop=0):
-    if n not in (1,2,3,4) or abs(x)>60 or not 195<=y<=320:
+def trajectory(x, y, n, cfg):
+    if n not in (1,2,3,4) or abs(x)>10 or not 223<=y<=248:
         return None
     x,y,z,model,tilt = calibrated(x,y,cfg)
-    z += (n-1)*cfg['cube'] - drop
+    z += (n-1)*cfg['cube']
     pick = solve(x,y,z,model,tilt)
     above = solve(x,y,z+36,model,tilt+4)
     if not pick or not above:
@@ -511,6 +511,11 @@ class Stack:
                                 reason='底块图案与蓝色接缝冲突，等待复核')
         if tall and n==1:
             n = 'unknown'
+        # 单块场景：只有高度粗估、没有任何接缝证据时按 1 层处理，
+        # 避免阴影/反光把单独一块积木误判成 2 层。
+        if (n != 1 and not profile and len(data.get('detections') or []) == 1
+                and getattr(self, 'single_guard', True)):
+            n = 1
         target = None
         point = None
         if n != 'unknown' and data.get('outline'):
@@ -596,7 +601,7 @@ class Stack:
             return dict(info, blocked=True, reason=data.get('error') or '等待白框定位')
         if not stable or n=='unknown':
             return info
-        if not target or self.samples.count((n,target))<3:
+        if not target or self.samples.count((n,target))<4:
             return dict(info,reason='未稳定识别顶层类别')
         if n == 1:
             # The ordinary table-plane calibration is valid on the final cube.
@@ -689,9 +694,8 @@ class SceneChanged(Exception):
 
 def run_stack(ws,ctrl,red_once=False):
     previous = None
-    tries = 0
     while True:
-        ws.verify(ctrl,ws.cfg['observe'],3,8)
+        ws.verify(ctrl,ws.cfg['observe'],3)
         start = time.monotonic()
         ws.phase = '自动识别当前层数与顶层'
         anchor = None
@@ -704,14 +708,7 @@ def run_stack(ws,ctrl,red_once=False):
             now = time.monotonic()
             if now-ws.last_poll>3:
                 raise ValueError('页面已断开，停止逐层分拣')
-            if now-start>12:
-                if previous and tries < 3:
-                    # 上一轮没有把积木取走：回到识别阶段重新取一次。
-                    tries += 1
-                    start = time.monotonic()
-                    anchor, count = None, 0
-                    ws.phase = '本轮未取走积木，重新识别后重试 %d/3' % tries
-                    continue
+            if now-start>30:
                 raise ValueError('30 秒内没有稳定的新目标，已结束自动分拣')
             stamp, view = ws.snapshot
             item = view.get('stack',{})

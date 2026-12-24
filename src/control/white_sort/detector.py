@@ -186,6 +186,13 @@ class Detector:
             mat = None
             result['error'] = str(exc)
         predictions = self.edge_predictions(image)
+        if not predictions or max(p[1] for p in predictions) < .55:
+            # 暗光/逆光兜底：原图不可信时用增亮图再跑一次，取更可信的一组。
+            enhanced = cv2.convertScaleAbs(image, alpha=1.18, beta=12)
+            improved = self.edge_predictions(enhanced)
+            if improved and (not predictions
+                             or max(p[1] for p in improved) > max(p[1] for p in predictions)):
+                predictions = improved
         seam, similarity, paper = paper_evidence(image)
         original = None
         if paper and len(predictions) <= 1:
@@ -212,7 +219,6 @@ class Detector:
                 uv = mat.refine_upper_right(image, box, uv)
             else:
                 uv = mat.refine_upper_contact(image, box, uv)
-            item['yaw_deg'] = mat.yaw(image, box)
             item['grasp_px'] = np.rint(mat.pixels([uv])[0]).astype(int).tolist()
             xx, yy = map(float,uv)
             item['xy_mm'] = [round(xx,1),round(yy+self.cfg['center_y'],1)]

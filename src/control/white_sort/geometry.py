@@ -41,15 +41,7 @@ def find_mat(image, cfg):
         keep = (t > .10) & (t < .90) & (abs((points-a) @ n) < 65)
         line = points[keep]
         if len(line) < 165:
-            # 画面下缘常把近边截掉一段。只按标定方向加实测平移补线，
-            # 不再重新拟合，避免用半截边缘求出倾斜的边。
-            if short_edge or len(line) < 70:
-                raise ValueError('白框不完整，请恢复观察姿态')
-            shift = float(np.median((line-a) @ n))
-            short_edge = True
-            short_side = len(lines)
-            lines.append(np.array([n[0], n[1], -(n @ a)-shift]))
-            continue
+            raise ValueError('白框不完整，请恢复观察姿态')
         # A cube at the bottom can hide a corner and leave only a short
         # segment in frame. Vote for a ridge parallel to the calibrated edge
         # before fitting, so the cube's own dark edges cannot tilt the line.
@@ -97,31 +89,27 @@ def find_mat(image, cfg):
     if np.max(np.linalg.norm(corners-ref, axis=1)) > 75:
         raise ValueError('当前画面偏离标定范围')
     mat = Mat(corners, cfg)
-    # Empty mat at [83,126,2,1,90]. Shadow can truncate the near edge and a
-    # stack can hide the far edge or the centre cross. Any short side may fall
-    # back to the calibrated corners plus a small translation, so a tall stack
-    # no longer blocks the whole white-area pipeline.
-    if short_edge and cfg.get('empty_view_px'):
+    # Empty mat at [83,126,2,1,90]. Shadow can truncate the near edge
+    # while a stack covers the cross. Require all four measured corners.
+    if short_edge and cfg.get('empty_view_px') and short_side == 2:
         reference = rectify(cfg['empty_view_px'])
         # Fit only translation. Keep the calibrated shape when the partial
         # bottom line is noisy, and reject inconsistent corner displacements.
         delta = corners-reference
         shift = np.median(delta,axis=0)
-        if (np.linalg.norm(shift) <= 18 and
-                np.max(np.linalg.norm(delta-shift,axis=1)) < 12 and
-                np.max(np.linalg.norm(delta,axis=1)) < 22):
+        if (np.linalg.norm(shift) <= 10 and
+                np.max(np.linalg.norm(delta-shift,axis=1)) < 6 and
+                np.max(np.linalg.norm(delta,axis=1)) < 13):
             return Mat(reference+shift,cfg)
     if short_edge:
-        # 不再要求看到画面中心的十字：积木塔会把它完全遮住。
-        # 改用标定角点作参照，短边用"参考角点+整体平移"的刚性四边形替代，
-        # 只校验剩余三条边与参考形状是否一致。
-        reference = rectify(cfg['empty_view_px']) if cfg.get('empty_view_px') else ref
-        delta = corners-reference
-        shift = np.median(delta,axis=0)
-        if (np.linalg.norm(shift) <= 30 and
-                np.max(np.linalg.norm(delta-shift,axis=1)) <= 20):
-            return Mat(reference+shift,cfg)
-        raise ValueError('白框短边定位偏差过大，请恢复观察姿态')
+        # Require both arms of the printed centre cross near the projection.
+        x, y = np.rint(mat.pixels([[0, 0]])[0]).astype(int)
+        patch = grey[y-50:y+51, x-50:x+51] < 110
+        if patch.shape != (101, 101) or any(
+            np.count_nonzero(a[:, 36:65].any(axis=1)) < 78
+            for a in (patch, patch.T)
+        ) or patch.mean() > .25:
+            raise ValueError('白框短边无法通过中心十字复核')
     return mat
 
 
@@ -221,55 +209,6 @@ class Mat:
         if abs(front[0] - xy[0]) > 8 or abs(refined - xy[1]) > 10:
             return xy
         return np.array([xy[0], refined])
-
-    def yaw(self, image, box, cube=29):
-        """平放积木的棱方向，单位度，0 表示与白板边平行，取值 0..90。
-
-        斜视下积木轮廓沿视线被拉长，靠亮度块或外接框都会偏到视线方向。
-        但积木的水平棱（顶面四边、与白板的接触边）映射到白板平面后方向严格
-        等于积木朝向，竖直棱也只是差一个视差量。因此取检测框内较长且落在框内
-        的线段，按其在白板平面上的方向加权投票，取最居中者。证据不足时返回
-        None，调用方据此保持默认腕角。
-        """
-        x, y, w, h = box
-        pad = 40
-        x0, y0 = max(0, int(x-pad)), max(0, int(y-pad))
-        x1, y1 = min(image.shape[1], int(x+w+pad)), min(image.shape[0], int(y+h+pad))
-        if x1-x0 < 44 or y1-y0 < 44:
-            return None
-        k = 2
-        crop = cv2.resize(image[y0:y1, x0:x1], None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC)
-        grey = cv2.GaussianBlur(cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY), (3, 3), 0)
-        lines = cv2.HoughLinesP(cv2.Canny(grey, 35, 100), 1, np.pi/360, 22,
-                                minLineLength=int(13*k), maxLineGap=6)
-        if lines is None:
-            return None
-        rows = []
-        for a, b, c, d in lines.reshape(-1, 4):
-            mx, my = (a+c)/2./k + x0, (b+d)/2./k + y0
-            if not (x-4 <= mx <= x+w+4 and y-4 <= my <= y+h+4):
-                continue
-            p = self.world([[x0+a/k, y0+b/k], [x0+c/k, y0+d/k]])
-            dv = p[1]-p[0]
-            # 水平棱在白板平面上被视差放大到约 1.2 倍；明显更短的多为顶面图标笔画。
-            length = float(np.hypot(*dv))
-            if not .55*cube <= length <= 1.55*cube:
-                continue
-            rows.append((min(length, .85*cube), float(np.degrees(np.arctan2(dv[1], dv[0]))) % 90))
-        if len(rows) < 3:
-            return None
-        def gaps(ang):
-            return [min(abs((a-ang) % 90), 90-abs((a-ang) % 90)) for _, a in rows]
-        best = min(rows, key=lambda r: sum(w*g for (w, _), g in zip(rows, gaps(r[1]))))
-        dev = gaps(best[1])
-        total = sum(w for w, _ in rows)
-        near = [(w, a) for (w, a), g in zip(rows, dev) if g <= 11]
-        if sum(w for w, _ in near) < .5*total:
-            return None
-        # 两条互相垂直的棱在 90 度周期里同一角度，用倍角加权平均消除跨零跳变。
-        w2 = np.array([w for w, _ in near])
-        a2 = np.radians([2*a for _, a in near])
-        return float(np.degrees(np.arctan2((w2*np.sin(a2)).sum(), (w2*np.cos(a2)).sum()))/2) % 90
 
     def outline(self):
         return np.rint(self.pixels([a+(b-a)*t/12 for a,b in
