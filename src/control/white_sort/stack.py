@@ -484,6 +484,19 @@ class Stack:
         tall = (np.mean(gray[40:90,207:310]<140)>.8 and
                 np.mean(gray[250:310,245:330]<140)>.8)
         if obstructed and (tall or n in (2,3,4)):
+            # 多块平铺（框之间没有上下重叠）不算堆叠，交给普通分拣流程。
+            def _stacked_pair(boxes):
+                for i in range(len(boxes)):
+                    for j in range(i+1,len(boxes)):
+                        a, b = boxes[i]['bbox_px'], boxes[j]['bbox_px']
+                        acx, bcx = a[0]+a[2]/2, b[0]+b[2]/2
+                        overlap = min(a[1]+a[3], b[1]+b[3]) - max(a[1], b[1])
+                        if abs(acx-bcx) < min(a[2], b[2])*.6 and overlap > min(a[3], b[3])*.5:
+                            return True
+                return False
+            boxes = [o for o in (data.get('detections') or []) if o.get('confidence', 0) >= .5]
+            if not _stacked_pair(boxes):
+                return dict(raw=1,layers=1,ready=False)
             self.samples.clear()
             self.single_points.clear()
             return dict(raw='unknown',layers='unknown',blocked=True,ready=False,
