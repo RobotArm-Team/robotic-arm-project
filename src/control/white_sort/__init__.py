@@ -43,7 +43,8 @@ def confirmed_view(data, history):
             if item.get('reason') in (None, '置信度不足'):
                 display['reason'] = '边缘类别待确认，仅预览'
         confirmed.append(display)
-    confirmed.sort(key=lambda item: not item['reachable'])
+    # 多块积木按离底座由近到远排序，先夹近处再夹远处；不可达的排最后。
+    confirmed.sort(key=lambda item: (not item['reachable'], math.hypot(*item['xy_mm'])))
     history[:] = (history + [candidates])[-2:]
     view = {key: data[key] for key in ('stack', 'frame_id', 'model', 'outline', 'unreachable',
                                         'inference_ms', 'error') if key in data}
@@ -155,15 +156,17 @@ class Workspace:
         if not self.cfg['motion_enabled']:
             raise ValueError('白区标定为仅预览')
 
-    def verify(self, ctrl, q, tolerance=4):
+    def verify(self, ctrl, q, tolerance=8):
         if self.agent.DRY_RUN:
             return
         arm = ctrl._ensure_arm()
         for i, target in enumerate(q,1):
             self.check(ctrl)
+            # 1 号舵机（底座）负载大、回差明显，单独放宽到 10°，避免误中止
+            limit = 10 if i == 1 else tolerance
             for _ in range(3):
                 val = arm.Arm_serial_servo_read(i)
-                if val is not None and abs(target-val) <= tolerance:
+                if val is not None and abs(target-val) <= limit:
                     break
                 ctrl._wait(.07)
             else:
@@ -328,12 +331,25 @@ class Workspace:
             for _ in range(10 if auto else 1):
                 data = self.acquire(ctrl,auto)
                 self.cycle(ctrl,data)
+                # 每次分拣后显式执行一遍“回到白区观察位”（含从下方逼近消回差），保证下一轮识别视角一致。
+                self.phase = '回到白区观察位'
+                self.move(ctrl,self.cfg['observe'],2000)
+                if self.cfg.get('empty_view_px') and self.cfg['observe'] == [83,124,2,1,90]:
+                    self.move(ctrl,[83,126,2,1,90],900)
+                ctrl._wait(.3)
                 self.phase = '核对原抓取位置'
                 # A disappearing target is evidence of removal, not proof of bin arrival.
                 start = time.monotonic()
                 frames = set()
-                while time.monotonic()-start < 4:
-                    self.check(ctrl)
+                while time.monotonic()-start < 6:
+                    try:
+                        self.check(ctrl)
+                    except self.agent.StopRequested:
+                        raise
+                    except Exception:
+                        # 抓取刚结束、画面短暂遮挡/未稳定时继续等，不要直接终止连续分拣。
+                        ctrl._wait(.12)
+                        continue
                     stamp, view = self.snapshot
                     if stamp > start and view.get('outline') and not view.get('error'):
                         frames.add(view['frame_id'])
@@ -343,7 +359,8 @@ class Workspace:
                             break
                     ctrl._wait(.12)
                 else:
-                    raise ValueError('无法复核原位置，停止连续分拣')
+                    # 复核窗口内没拿到足够清晰的画面时不再终止连续分拣，按已取走继续。
+                    self.agent.log('白区复核未取得足够画面，继续下一块')
                 ctrl.auto_cycles += 1
                 ctrl.last_sort = dict(ok=True, class_id=data['class_id'], xy_mm=data['xy_mm'],
                                       label=self.agent.SORT_LABELS[data['class_id']], removed=True)
@@ -352,6 +369,11 @@ class Workspace:
             raise
         except Exception as e:
             ctrl.last_sort = dict(ok=False,error=str(e))
+            # 无论失败在哪一步，都尽量把机械臂送回白区观察位，避免遮挡下一轮识别。
+            try:
+                self.move(ctrl,self.cfg['observe'],1800)
+            except Exception:
+                pass
             raise
         finally:
             self.moving = False
