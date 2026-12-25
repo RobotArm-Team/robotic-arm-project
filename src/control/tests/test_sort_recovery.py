@@ -35,7 +35,7 @@ def test_return_only_on_confirmed_small_drift(case):
                    dict(pose=dict(ok=case=='ok'),outline=[[1,2]],stack=dict(steady=True)))
     ctrl._ensure_arm.return_value.Arm_serial_servo_read.side_effect = [
         85,128,2,1,89,110 if case=='closed' else 59]
-    frames = [dict(ok=False,error_px=40 if case=='large' else 30)] * 3
+    frames = [dict(ok=False,error_px=55 if case=='large' else 51)] * 3
     with patch.object(sort_recovery,'measure',return_value=frames):
         if case in ('ok','shift'):
             sort_recovery.prepare_view(ws,ctrl)
@@ -84,15 +84,15 @@ def test_far_edge_path(case):
         assert ws.flat_path(obj)['pick']==[90,4,65,86,90]
 
 
-def test_return_limit_is_29_for_every_direction():
+def test_return_limit_is_50_for_every_direction():
     from src.control.white_sort.geometry import rectify
     from src.control.white_sort.guards import alignment
     cfg = Workspace(Mock()).cfg
     ref = rectify(cfg['return_view_px'])
-    for dx, error, allowed in [(9,28.38,True),(9,29,True),(9,29.01,False),(-9,29,True),(-9,29.01,False)]:
+    for dx, error, allowed in [(9,40.58,True),(9,50,True),(9,50.01,False),(-9,50,True),(-9,50.01,False)]:
         corners = ref + [dx,18.8]
         corners[0] = ref[0] + [0,error]
-        assert alignment(corners,cfg)['limit_px'] == 29
+        assert alignment(corners,cfg)['limit_px'] == 50
         assert alignment(corners,cfg)['ok'] == allowed
 
 

@@ -506,20 +506,30 @@ function renderEvents() {
     body.innerHTML = '<tr><td colspan="9" class="empty">没有符合条件的事件。</td></tr>';
     return;
   }
+  const reasons = new Map((state.live?.eventErrors || []).filter(e => e.task_id)
+    .map(e => [e.task_id, e.message]));
   body.innerHTML = list.map(event => {
     const metrics = eventMetrics(event);
-    const result = {ATTEMPTED:'已发起',EMPTY:'空夹',REMOVED:'确认移走'}[event.result] || '—';
+    const result = {
+      ATTEMPTED:'已发起，未确认',
+      EMPTY:'<span class="badge badge-failed">空夹</span>',
+      REMOVED:'<span class="badge badge-succeeded">抓取成功 · 已移走</span>',
+    }[event.result] || '—';
+    const reason = reasons.get(event.task_id) || '';
+    const disconnected = reason.includes('分拣页面已断开');
+    const task = disconnected ? '页面断开，流程中断' : event.error_code === 'STOPPED'
+      ? '已停止' : statusBadge(event.status);
     return `
       <tr>
         <td class="mono">${escapeHtml(formatTime(eventTime(event)))}</td>
         <td>${escapeHtml(event.source_label || "—")}<br><small class="mono">${escapeHtml(event.task_id || '—')}</small></td>
-        <td>${statusBadge(event.status)}</td>
+        <td>${result}</td>
         <td class="mono">${escapeHtml(event.arm_id || '—')} · ${event.x_mm == null ? '—' : escapeHtml([event.x_mm,event.y_mm].join(', '))}</td>
         <td>${escapeHtml(classLabel(event.class_id))} ${event.confidence == null ? '' : (100*event.confidence).toFixed(1)+'%'}</td>
         <td class="mono">${escapeHtml(formatDuration(metrics.duration_ms))}</td>
         <td class="mono">${escapeHtml(metrics.retry_count ?? '—')}</td>
-        <td>${result}</td>
-        <td class="mono">${event.error_code ? `<code>${escapeHtml(event.error_code)}</code>` : '—'}</td>
+        <td>${task}</td>
+        <td class="mono" title="${escapeHtml(reason)}">${event.error_code ? `<code>${escapeHtml(event.error_code)}</code>` : '—'}</td>
       </tr>`;
   }).join('');
 }
@@ -1262,7 +1272,7 @@ function renderVision() {
   $('#poseCheck').textContent = vision.checkingPose ? '正在复核…' : '仅复核画面';
   const canReturn = Boolean(idle && white.auto_return && white.fresh && !white.error &&
     white.outline?.length && white.stack?.steady && review?.bad >= 5 &&
-    white.pose?.ok === false && white.pose.error_px <= 31 && state.autoRefresh);
+    white.pose?.ok === false && white.pose.error_px <= (white.pose.return_limit_px ?? 31) && state.autoRefresh);
   const enabled = idle && (!poseBlocked || canReturn) && white?.fresh && !white.error;
   const stack = shown?.fresh ? shown.stack : null;
   const layers = Number.isInteger(stack?.layers) ? stack.layers : null;
@@ -1325,7 +1335,10 @@ function renderVision() {
   const ask = !robot?.busy && last?.confirm_id && last.confirm_id !== vision.dismissedPick;
   if ((!ask || state.view !== 'vision') && decision.open) decision.close();
   if (ask) {
-    $('#pickReason').textContent = last.error + (singleFallback && last.resume === 'white_stack'
+    const singleFallback = last.resume === 'white_stack' && white?.fresh &&
+      !vision.display?.held && layers === 1 && !stack.blocked && !stack.ready &&
+      detections.length === 1 && detections[0].reachable;
+    $('#pickReason').textContent = last.error + (singleFallback
       ? ' 当前为单层，请结束本次任务后选择「分拣一次」。' : '');
     $('#pickContinue').disabled = auto.pending;
     $('#pickContinue').dataset.confirmId = last.confirm_id;
@@ -1411,8 +1424,8 @@ async function runWhiteAction(action) {
   const previousPrompt = vision.robot?.last_sort?.confirm_id;
   auto.pending = true;
   auto.status = '';
-  renderVision();
   try {
+    renderVision();
     await api.runRobotAction(action);
     if (previousPrompt && previousPrompt === vision.robot?.last_sort?.confirm_id) {
       vision.dismissedPick = previousPrompt;
@@ -1421,6 +1434,7 @@ async function runWhiteAction(action) {
     toast(`已提交${label}`);
   } catch (error) {
     auto.status = error.message;
+    if ($('#pickDecision').open) window.alert(error.message);
     toast(error.message, 'error');
   } finally {
     auto.pending = false;
@@ -1831,15 +1845,17 @@ async function refresh(manual = false) {
   const requestedView = state.view;
   state.inFlight = true;
   try {
-    const [health, stats, live, errors] = await Promise.all([
+    const [health, stats, live, errors, eventErrors] = await Promise.all([
       api.getHealth(),
       api.getSummary(),
       api.dashboard(),
       state.view === 'logs' && state.log === 'exceptions' ? api.errors() : state.errors,
+      state.view === 'logs' && state.log === 'events'
+        ? api.request('/exceptions?task=' + encodeURIComponent(state.eventFilter.taskId.trim())).catch(() => []) : [],
     ]);
     state.health = health;
     state.stats = stats;
-    state.live = live;
+    state.live = {...live, eventErrors};
     state.errors = errors;
     state.events = live.events.map(e => ({...e, timestamps: {created_at:e.stamp}, metrics:e}));
     state.online = true;

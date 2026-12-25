@@ -46,11 +46,11 @@ def shadow_cross(dark, contrast):
 
 def partial_return_cross(grey, mat, cfg):
     '''Two exposed tips may diagnose a shifted return, never approve a pick.'''
-    from .guards import alignment
+    from .guards import alignment, RETURN_LIMIT
     if not cfg.get('return_view_px'):
         return False
     pose = alignment(mat.corners, cfg)
-    if (pose['ok'] or pose['error_px'] > 31
+    if (pose['ok'] or pose['error_px'] > RETURN_LIMIT
             or not 10 <= pose['shift'][0] <= 19 or not 13 <= pose['shift'][1] <= 21):
         return False
     x,y = np.rint(mat.pixels([[0,0]])[0]).astype(int)

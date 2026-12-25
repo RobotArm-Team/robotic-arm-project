@@ -5,7 +5,7 @@ import cv2
 import numpy as np
 
 from .geometry import find_mat
-from .guards import alignment, LIMIT
+from .guards import alignment, LIMIT, RETURN_LIMIT
 
 
 def measure(ws, ctrl):
@@ -36,7 +36,7 @@ def measure(ws, ctrl):
         if np.linalg.norm(corners-origin,axis=1).max() > 2:
             raise ValueError('白框位置变化，停止纠偏')
         pose = alignment(corners,ws.cfg)
-        if pose['error_px'] > 31:
+        if pose['error_px'] > RETURN_LIMIT:
             raise ValueError('白框偏移超出自动回位范围，停止纠偏')
         readings.append(pose)
         if len(readings) < 3:
@@ -80,7 +80,7 @@ def recover_once(ws, ctrl, readings):
     fresh = measure(ws,ctrl)
     if all(p['ok'] for p in fresh):
         return
-    if not all(0 <= p['error_px'] <= 31 for p in readings + fresh):
+    if not all(0 <= p['error_px'] <= RETURN_LIMIT for p in readings + fresh):
         raise ValueError('偏差超出自动回位范围，请检查标定')
     key = (ws.align_started, ctrl.auto_cycles)
     if getattr(ws,'_return_attempt',None) == key:
@@ -126,7 +126,7 @@ def recover_drift(ws,ctrl):
 
 def _downward(readings):
     return len(readings) == 3 and all(
-        LIMIT < p['error_px'] <= 31 and 10 <= p['shift'][0] <= 19 and 13 <= p['shift'][1] <= 21
+        LIMIT < p['error_px'] <= RETURN_LIMIT and 10 <= p['shift'][0] <= 19 and 13 <= p['shift'][1] <= 21
         for p in readings)
 
 

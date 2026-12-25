@@ -3,7 +3,7 @@ import math
 import time
 
 from .auto_align import measure
-from .guards import LIMIT
+from .guards import LIMIT, RETURN_LIMIT
 from .kinematics import calibrated, fk, solve
 
 
@@ -19,7 +19,7 @@ def prepare_view(ws, ctrl):
     readings = measure(ws, ctrl)
     if all(p['ok'] for p in readings):
         return
-    if not all(LIMIT < p['error_px'] <= 31 for p in readings):
+    if not all(LIMIT < p['error_px'] <= RETURN_LIMIT for p in readings):
         raise ValueError('观察位偏移过大或不稳定，取消自动回位')
     target = ws.cfg.get('settled_observe')
     if target != [86,128,2,1,90]:

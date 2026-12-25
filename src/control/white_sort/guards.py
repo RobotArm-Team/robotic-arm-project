@@ -3,7 +3,9 @@ import math
 import numpy as np
 from .geometry import rectify
 
-LIMIT = 29.0
+LIMIT = 50.0
+# The extra two pixels allow recovery only, never a descent.
+RETURN_LIMIT = LIMIT + 2.0
 
 
 def alignment(corners, cfg):
@@ -16,7 +18,7 @@ def alignment(corners, cfg):
     error = float(np.linalg.norm(delta, axis=1).max())
     shift = np.median(delta,axis=0)
     return dict(reference=ref, shift=shift.round(1).tolist(),
-                error_px=round(error,2), limit_px=LIMIT, ok=error<=LIMIT)
+                error_px=round(error,2), limit_px=LIMIT, return_limit_px=RETURN_LIMIT, ok=error<=LIMIT)
 
 
 def require_pose(pose):

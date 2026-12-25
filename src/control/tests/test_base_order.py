@@ -80,7 +80,7 @@ def test_blue_before_red_even_if_blue_temporarily_blocked(monkeypatch, clears):
     assert all(call.args[0]['class_id'] != 'hazardous' for call in ws.flat_path.call_args_list)
 
 
-def test_partial_cross_can_only_diagnose_drift():
+def test_partial_cross_can_only_diagnose_drift(monkeypatch):
     import cv2
     import numpy as np
     from pathlib import Path
@@ -92,6 +92,13 @@ def test_partial_cross_can_only_diagnose_drift():
     cfg = config()
     with pytest.raises(ValueError,match='中心十字'):
         find_mat(im,cfg)
+    # Partial evidence must not authorize a pick inside the new 50 px limit.
+    with pytest.raises(ValueError,match='中心十字'):
+        find_mat(im,cfg,diagnose_drift=True)
+    # Replay this historical frame with its original diagnostic window.
+    from src.control.white_sort import guards
+    monkeypatch.setattr(guards, 'LIMIT', 29.)
+    monkeypatch.setattr(guards, 'RETURN_LIMIT', 31.)
     mat = find_mat(im,cfg,diagnose_drift=True)
     with pytest.raises(ValueError,match='偏离观察位'):
         require_pose(alignment(mat.corners,cfg))
