@@ -138,9 +138,9 @@ python run_tests.py
 # 2) 控制模块测试（Mock 控制器 + 安全门禁，无需硬件）
 cd ..
 python -m pip install -r requirements-test.txt
-python -m pytest -q src/vision/tests src/control/tests tools/test_feedback_dataset.py
+python -m pytest -q src/vision/tests src/control/tests tools
 
-# 3) 前端单元测试（11 项）
+# 3) 前端单元测试（13 项）
 cd src/web
 node --test *.test.js
 ```
@@ -308,9 +308,9 @@ node server.mjs     # 或 npm start
 | 手势（pytest） | `cd src/gesture && python -m pytest tests -v` | 几何分类、确认门控、时序平滑 |
 | 控制 | `python -m pytest src/control/tests/ -q` | Mock 控制器、安全门禁、状态机 |
 | 视觉门控 | `python -m pytest src/vision/tests -q` | 多帧稳定确认 |
-| 反馈样本 | `python -m pytest tools/test_feedback_dataset.py -q` | 反馈导出、复核与合并 |
+| 反馈样本 | `python -m pytest tools -q` | 反馈导出、复核、合并与数据集预检 |
 | 后端 | `cd src/backend && .\mvnw.cmd test` | JUnit 测试 |
-| 前端 | `cd src/web && node --test *.test.js` | 11 项，Node 原生测试 |
+| 前端 | `cd src/web && node --test *.test.js` | 13 项，Node 原生测试 |
 
 功能验收标准（F1 视觉 / F2 任意位置分拣 / F3 看板 / F4 兜底 / E1 手势 / E2 语音）见 [需求基线](docs/requirements/requirements-baseline.md)。
 
