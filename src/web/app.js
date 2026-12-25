@@ -1173,6 +1173,7 @@ function renderVision() {
   }
 
   const white = camera.white;
+  updateReview(running && ready && !camera.error && vision.robot && !vision.robot.busy ? white : null);
   const phase = vision.message || camera.error || white?.phase || white?.error
     || (running ? '等待白框内的稳定目标' : '正在切换摄像头，请立即撤手');
   $('#gestureSortStatus').hidden = !sorting;
@@ -2191,4 +2192,4 @@ async function init() {
 }
 
 init();
-import { previewText } from './review.js';
+import { previewText, updateReview } from './review.js';

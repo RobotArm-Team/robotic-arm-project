@@ -437,6 +437,28 @@
                 <div><dt>识别耗时</dt><dd id="visionInference">—</dd></div>
               </dl>
             </div>
+            <details id="reviewPanel">
+              <summary>识别反馈 · <span id="reviewCount">本机记录</span></summary>
+              <p>仅保存在当前浏览器，最多 40 条。冻结图片不会暂停机械臂。</p>
+              <button type="button" class="btn" id="freezeReview" disabled>冻结本帧</button>
+              <button type="button" class="btn" id="exportReview">导出记录</button>
+              <label><input type="checkbox" id="autoReview"> 自动记录异常</label>
+              <div id="reviewEdit" hidden>
+                <img id="reviewImage" style="width:100%" alt="冻结的相机原图">
+                <select id="reviewBox"></select>
+                <select id="reviewKind">
+                  <option>分类错误</option><option>漏检</option><option>背景误报</option>
+                  <option>识别正确</option><option>抓取失败</option><option>投放错误</option>
+                </select>
+                <select id="reviewClass"><option value="">选择正确类别</option>
+                  <option value="hazardous">有害</option><option value="kitchen">厨余</option>
+                  <option value="recyclable">可回收</option><option value="other">其他</option>
+                </select>
+                <button type="button" class="btn" id="saveReview">保存反馈</button>
+              </div>
+              <p id="reviewStats"></p>
+              <p id="reviewNote" role="status"></p>
+            </details>
             <div id="whiteTarget" class="white-target">等待白区定位</div>
             <div class="stack-station">
               <div><strong id="stackLayers">堆叠识别</strong>

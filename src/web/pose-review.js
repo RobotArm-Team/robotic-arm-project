@@ -18,12 +18,12 @@ export function whiteDisplay(previous, white, now, online) {
   if (!online || !white || white.moving || white.error || white.stack?.steady === false) return null;
   if (white.fresh) {
     if (!white.outline?.length) return null;
-    if (previous?.frame.frame_id === white.frame_id) {
+    if (previous?.frame.frame_id === white.frame_id && previous.frame.model === white.model) {
       return {...previous, frame:white, held:false};
     }
     return {frame:white, received:now, held:false};
   }
-  if (!previous || now-previous.received > 1400 ||
+  if (!previous || previous.frame.model !== white.model || now-previous.received > 1400 ||
       now-previous.received+(previous.frame.age_ms || 0) > 2700) return null;
   return {...previous, held:true};
 }

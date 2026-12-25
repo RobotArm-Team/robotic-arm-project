@@ -24,3 +24,12 @@ def test_review_preview_only():
     assert run(2.6)['preview']['source']=='retry'
     assert 'preview' not in run(3)
     assert detector.calls==1
+
+
+def test_live_feedback_does_not_retry_inference():
+    review = Review()
+    for t in range(3):
+        view = dict(outline=[1], stack=dict(steady=True), _obstacles=[], detections=[])
+        review.update(view, None, b'jpg', None, t, allow_retry=False)
+        assert view['review']['candidates'] == []
+        assert 'preview' not in view
