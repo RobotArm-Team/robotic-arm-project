@@ -3,7 +3,7 @@ import math
 import numpy as np
 from .geometry import rectify
 
-LIMIT = 27.0
+LIMIT = 29.0
 
 
 def alignment(corners, cfg):
@@ -14,7 +14,8 @@ def alignment(corners, cfg):
     if delta.shape != (4,2) or not np.isfinite(delta).all():
         raise ValueError('白区角点无效')
     error = float(np.linalg.norm(delta, axis=1).max())
-    return dict(reference=ref, shift=np.median(delta,axis=0).round(1).tolist(),
+    shift = np.median(delta,axis=0)
+    return dict(reference=ref, shift=shift.round(1).tolist(),
                 error_px=round(error,2), limit_px=LIMIT, ok=error<=LIMIT)
 
 
@@ -25,6 +26,15 @@ def require_pose(pose):
 
 
 def priority(obj, obstacles, anchor):
+    """Rank confirmed flat targets by centre distance from the base in mm."""
+    xy = obj.get('xy_mm')
+    if not xy or len(xy) != 2 or not all(math.isfinite(v) for v in xy):
+        return (math.inf,)
+    # A previous frame can only break a tie, never outrank a nearer cube.
+    return (math.hypot(*xy), *single_priority(obj, obstacles, anchor), *xy)
+
+
+def single_priority(obj, obstacles, anchor):
     xy = obj.get('xy_mm')
     if not xy:
         return (True, True, 0, 0, math.inf)

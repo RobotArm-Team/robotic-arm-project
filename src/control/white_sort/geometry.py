@@ -21,7 +21,56 @@ def transform(matrix, pts):
     return cv2.perspectiveTransform(np.asarray(pts, dtype=np.float64).reshape(1, -1, 2), matrix)[0]
 
 
-def find_mat(image, cfg):
+def shadow_cross(dark, contrast):
+    """Verify narrow printed strokes independently of a broad cube shadow."""
+    if dark.shape != (101,101) or contrast.shape != dark.shape:
+        return False
+    ink = dark & (contrast > 55)
+    if ink.mean() > .20:
+        return False
+    axes = []
+    for plane in (ink, ink.T):
+        # A ridge must extend on both sides of the projected centre.
+        scores = []
+        for k in range(40,61):
+            width = plane[:,k-5:k+6].sum(axis=1)
+            supported = (width >= 2) & (width <= 9)
+            if supported[:40].sum() >= 30 and supported[-40:].sum() >= 30:
+                scores.append((supported.sum(), plane[:,k].sum(), -abs(k-50), k))
+        if not scores or max(scores)[0] < 78:
+            return False
+        axes.append(max(scores)[-1])
+    x,y = axes
+    return ink[y-3:y+4,x-3:x+4].sum() >= 15
+
+
+def partial_return_cross(grey, mat, cfg):
+    '''Two exposed tips may diagnose a shifted return, never approve a pick.'''
+    from .guards import alignment
+    if not cfg.get('return_view_px'):
+        return False
+    pose = alignment(mat.corners, cfg)
+    if (pose['ok'] or pose['error_px'] > 31
+            or not 10 <= pose['shift'][0] <= 19 or not 13 <= pose['shift'][1] <= 21):
+        return False
+    x,y = np.rint(mat.pixels([[0,0]])[0]).astype(int)
+    if not (270 <= x <= 350 and 185 <= y <= 280):
+        return False
+
+    def stroke(pixels, length):
+        # Thin ink, white on both sides, continuous and centred on the axis.
+        for k in range(6,19):
+            dark = (pixels[:,k-2:k+3] < 110).sum(axis=1) >= 4
+            light = np.minimum(pixels[:,k-6],pixels[:,k+6]) > 150
+            if np.convolve((dark & light).astype(int),np.ones(length),'valid').max() == length:
+                return True
+        return False
+
+    return (stroke(grey[y-48:y-10,x-12:x+13],23) and
+            stroke(grey[y-12:y+13,x+40:x+71].T,16))
+
+
+def find_mat(image, cfg, *, diagnose_drift=False):
     """Robustly fit the four lines, ignoring cube faces, rounded corners and shadows."""
     if image.shape[:2] != (480, 640):
         raise ValueError('相机分辨率变化，需重新标定')
@@ -74,6 +123,7 @@ def find_mat(image, cfg):
                 raise ValueError('白框边缘遮挡过多')
             short_edge = True
             short_side = len(lines)
+            good_bottom = int(good.sum())
         lines.append(coeff)
     corners = []
     for i in range(4):
@@ -101,6 +151,9 @@ def find_mat(image, cfg):
                 np.max(np.linalg.norm(delta-shift,axis=1)) < 6 and
                 np.max(np.linalg.norm(delta,axis=1)) < 13):
             return Mat(reference+shift,cfg)
+    if (diagnose_drift and short_edge and short_side == 2 and good_bottom >= 400
+            and partial_return_cross(grey, mat, cfg)):
+        return mat  # pose.ok is false, normal return and full recheck required
     if short_edge:
         # Require both arms of the printed centre cross near the projection.
         x, y = np.rint(mat.pixels([[0, 0]])[0]).astype(int)
@@ -108,7 +161,9 @@ def find_mat(image, cfg):
         if patch.shape != (101, 101) or any(
             np.count_nonzero(a[:, 36:65].any(axis=1)) < 78
             for a in (patch, patch.T)
-        ) or patch.mean() > .25:
+        ):
+            raise ValueError('白框短边无法通过中心十字复核')
+        if patch.mean() > .25 and not shadow_cross(patch, ridge[y-50:y+51, x-50:x+51]):
             raise ValueError('白框短边无法通过中心十字复核')
     return mat
 

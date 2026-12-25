@@ -116,13 +116,22 @@ class StillPresent(Exception):
     pass
 
 
-def candidate(ws, view):
+def candidate(ws, view, anchor=None, nearest=False):
+    from .guards import priority
     rejected = None
     for obj in sorted(view.get('detections', []),
-                      key=lambda o: math.hypot(*(o.get('xy_mm') or [math.inf]))):
+                      key=lambda o: priority(o, view.get('_obstacles', []), anchor)):
         if obj.get('class_id') not in ws.agent.ANY_BINS or not obj.get('xy_mm'):
             continue
-        if not obj.get('reachable') and obj.get('reason') not in ('相邻积木过近','超出关节可达范围'):
+        # In continuous mode a blocked near cube is a reason to recheck,
+        # never permission to descend towards a farther cube.
+        if nearest:
+            if obj.get('reason') == '中心在白框外':
+                continue
+            if obj.get('reachable') and ws.flat_path(obj):
+                return obj
+            return dict(obj, reachable=False, reason=obj.get('reason') or '补偿后无可达轨迹')
+        if not obj.get('reachable') and obj.get('reason') not in ('相邻积木过近','超出关节可达范围','补偿后无可达轨迹，请向白框中心移动积木'):
             continue
         path = ws.flat_path(obj)
         if obj.get('reachable') and path:
@@ -193,7 +202,7 @@ def retry_target(ws, view, original, allow_shift):
         return None, ('附近有多个同类目标' if nearby else
                       '最近同类积木偏移 %.1f mm，未满足重抓条件' % min(distances))
     obj = nearby[0]
-    return candidate(ws, dict(view, detections=nearby)), obj.get('reason') or '等待轨迹通过'
+    return candidate(ws, dict(view, detections=nearby), nearest=True), obj.get('reason') or '等待轨迹通过'
 
 
 def run_flat(ws, ctrl, gesture=False, auto=False):
@@ -233,14 +242,14 @@ def run_flat(ws, ctrl, gesture=False, auto=False):
                 samples.clear()
                 ws.phase = stack.get('reason') or '等待单堆位置与层数确认'
                 continue
-            if retry and retry.get('reachable'):
+            if retry and (auto or retry.get('reachable')):
                 target, reason = retry_target(ws, view, retry, allow_shift)
                 if not target:
                     samples.clear()
                     ws.phase = '重抓定位中，请勿伸手。' + reason
                     continue
             else:
-                target = candidate(ws, view)
+                target = candidate(ws, view, samples[-1] if samples else None, nearest=auto)
             if not target:
                 samples.clear()
                 ws.phase = view.get('reason') or ('等待目标位置可达' if view.get('_obstacles')
@@ -260,8 +269,14 @@ def run_flat(ws, ctrl, gesture=False, auto=False):
             if not item['reachable']:
                 ws.agent.log('坐标规划未通过 xy=%s 原因=%s 重试=%s' %
                              (item['xy_mm'],item['reason'],bool(retry)))
+                if auto and retry:
+                    label = ws.agent.SORT_LABELS.get(item['class_id'],item['class_id'])
+                    raise ConfirmContinue('最近目标%s（距底座 %.1f mm）暂不可抓：%s。未跳过该目标，停止后请检查间距。'
+                                          % (label,math.hypot(*item['xy_mm']),item['reason']))
                 if retry:
-                    raise ConfirmContinue('重新规划后仍无法安全下探：' + item['reason'])
+                    x,y = item['xy_mm']
+                    raise ConfirmContinue('本次规划未下探（X %.1f，Y %.1f mm）。%s。继续将重新取帧规划。'
+                                          % (x,y,item['reason']))
                 retry = item
                 ws.phase = '正在重新定位并检查夹爪空间'
                 break
@@ -291,6 +306,7 @@ def run_flat(ws, ctrl, gesture=False, auto=False):
                 continue
             retry = None
             allow_shift = False
+            ws.agent.log('分拣复核 已移走')
             ctrl.auto_cycles += 1
             ctrl.last_sort = dict(ok=True, removed=True, class_id=item['class_id'],
                                   xy_mm=item['xy_mm'], label=ws.agent.SORT_LABELS[item['class_id']])

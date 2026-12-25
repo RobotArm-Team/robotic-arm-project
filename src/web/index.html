@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>智能机械臂垃圾分拣管理看板</title>
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="console.css">
 </head>
 <body>
 <div class="app">
@@ -18,7 +19,7 @@
       </div>
       <div class="brand-text">
         <strong>机械臂分拣</strong>
-        <span>ROBOT ARM</span>
+        <span>SORTING LAB</span>
       </div>
     </div>
 
@@ -26,19 +27,11 @@
       <span class="nav-caption">运行监测</span>
       <button class="nav-item active" data-view="overview">
         <svg viewBox="0 0 24 24" fill="none"><rect x="3.5" y="3.5" width="7" height="7" rx="1.5" stroke="currentColor" stroke-width="1.8"/><rect x="13.5" y="3.5" width="7" height="7" rx="1.5" stroke="currentColor" stroke-width="1.8"/><rect x="3.5" y="13.5" width="7" height="7" rx="1.5" stroke="currentColor" stroke-width="1.8"/><rect x="13.5" y="13.5" width="7" height="7" rx="1.5" stroke="currentColor" stroke-width="1.8"/></svg>
-        <span>系统概览</span>
+        <span>运行概览</span>
       </button>
-      <button class="nav-item" data-view="events">
+      <button class="nav-item" data-view="logs">
         <svg viewBox="0 0 24 24" fill="none"><path d="M8 6h12M8 12h12M8 18h12" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="4" cy="6" r="1.2" fill="currentColor"/><circle cx="4" cy="12" r="1.2" fill="currentColor"/><circle cx="4" cy="18" r="1.2" fill="currentColor"/></svg>
-        <span>实时事件</span>
-      </button>
-      <button class="nav-item" data-view="statistics">
-        <svg viewBox="0 0 24 24" fill="none"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
-        <span>分类统计</span>
-      </button>
-      <button class="nav-item" data-view="exceptions">
-        <svg viewBox="0 0 24 24" fill="none"><path d="M12 3.6 21 19.5H3L12 3.6Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M12 9.5v4.2" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="12" cy="16.6" r="1" fill="currentColor"/></svg>
-        <span>异常日志</span>
+        <span>运行日志</span>
       </button>
       <span class="nav-caption">设备操作</span>
       <button class="nav-item" data-view="robot">
@@ -54,17 +47,10 @@
           <svg viewBox="0 0 24 24" fill="none"><path d="M7 19h10a3 3 0 0 0 2.9-2.2l1.6-6A3 3 0 0 0 18.6 7H5.4a3 3 0 0 0-2.9 3.8l1.6 6A3 3 0 0 0 7 19Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M9 7 10.5 4h3L15 7" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M10 12v3M14 12v3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
           <span>垃圾分拣</span>
         </button>
-        <button class="nav-subitem" type="button" data-goto-capture>
-          <span aria-hidden="true">└</span><span>数据采集</span>
-        </button>
       </div>
       <button class="nav-item" data-view="voice">
         <svg viewBox="0 0 24 24" fill="none"><rect x="9" y="3" width="6" height="11" rx="3" stroke="currentColor" stroke-width="1.8"/><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21M8.5 21h7" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
         <span>语音识别</span>
-      </button>
-      <button class="nav-item" data-view="tasks">
-        <svg viewBox="0 0 24 24" fill="none"><path d="M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18Z" stroke="currentColor" stroke-width="1.8"/><path d="m10 8.8 5 3.2-5 3.2V8.8Z" fill="currentColor"/></svg>
-        <span>任务受理</span>
       </button>
     </nav>
 
@@ -73,19 +59,17 @@
         <span class="conn-dot" id="connDot"></span>
         <span id="connText">连接中…</span>
       </div>
-      <div class="api-base" id="apiBaseLabel">/api/v1</div>
     </div>
   </aside>
 
   <main class="main">
     <header class="topbar">
       <div class="topbar-title">
-        <h1 id="pageTitle">系统概览</h1>
-        <p id="pageSubtitle">机械臂、服务与分拣任务的整体运行状态</p>
+        <h1 id="pageTitle">运行概览</h1>
       </div>
       <div class="topbar-actions">
         <span class="updated" id="updatedAt">尚未刷新</span>
-        <label class="switch" title="每 2 秒自动拉取一次后端数据">
+        <label class="switch" title="自动获取最新数据">
           <input type="checkbox" id="autoRefresh" checked>
           <span class="switch-track"><span class="switch-thumb"></span></span>
           <span class="switch-label">自动刷新</span>
@@ -96,260 +80,186 @@
 
     <div class="alert hidden" id="alertBar" role="alert"></div>
 
-    <!-- 系统概览 -->
+    <!-- 运行概览 -->
     <section class="view active" id="view-overview">
-      <div class="section-head">
-        <h2>系统状态</h2>
-        <span class="hint">设备与服务</span>
+      <div class="station">
+        <div><small>WORKCELL &nbsp; / &nbsp; <span id="stationId">—</span></small>
+          <h2 id="stationTitle">正在连接工作站</h2>
+          <div id="signals" aria-live="polite"></div>
+        </div>
+        <svg class="schematic" viewBox="0 0 330 150" fill="none" aria-hidden="true" stroke="currentColor" stroke-width="2" stroke-linejoin="round">
+          <g opacity=".35" stroke-dasharray="4 5"><path d="M12 126H326M95 8v134M254 15v123"/><circle cx="95" cy="121" r="89"/></g>
+          <path fill="#144953" d="M57 126l8-13h59l9 13zM75 113L44 57l21-7 40 54v9zM49 47l96-32 8 23-92 27zM154 17l70 31-7 17-74-27z"/>
+          <g fill="#0f3643"><circle cx="95" cy="106" r="13"/><circle cx="55" cy="55" r="17"/><circle cx="149" cy="27" r="14"/><circle cx="220" cy="56" r="10"/></g>
+          <path d="M218 66v12l-15 8v12m19-32v12l15 8v12M74 52l54-18M163 30l39 18M67 71l16 22"/>
+          <path fill="#55e8c0" stroke="none" d="M209 104h22v21h-22z"/><circle cx="55" cy="55" r="6"/><circle cx="149" cy="27" r="5"/>
+        </svg>
+        <button class="btn" data-goto="vision" type="button">进入分拣台 &nbsp; →</button>
       </div>
-      <div class="grid grid-4" id="healthCards"></div>
 
       <div class="section-head">
-        <h2>任务总览</h2>
+        <h2 id="statsTitle">任务统计</h2>
         <span class="hint" id="statsRange">—</span>
       </div>
       <div class="grid grid-4" id="statCards"></div>
 
-      <div class="grid grid-2">
+      <div class="grid grid-2 trend-grid">
         <div class="panel">
           <div class="panel-head">
-            <h3>类别分布</h3>
-            <span class="hint">按识别事件统计</span>
+            <h3>每日任务量</h3>
+            <span class="hint">最近 7 个作业日 · 深色为已完成</span>
+          </div>
+          <div class="panel-body" id="trend"></div>
+        </div>
+        <div class="panel">
+          <div class="panel-head">
+            <h3>分类分布</h3>
+            <span class="hint">识别次数 · 占比</span>
           </div>
           <div class="panel-body" id="classBars"></div>
         </div>
-        <div class="panel">
-          <div class="panel-head">
-            <h3>任务完成构成</h3>
-            <span class="hint">成功 / 失败</span>
-          </div>
-          <div class="panel-body donut-wrap">
-            <div class="donut" id="successDonut">
-              <div class="donut-center">
-                <strong id="donutRate">—</strong>
-                <span>成功率</span>
-              </div>
-            </div>
-            <div class="legend">
-              <div class="legend-item"><span class="dot success"></span>成功 <b id="legendSuccess">0</b></div>
-              <div class="legend-item"><span class="dot failure"></span>失败 <b id="legendFailure">0</b></div>
-              <div class="legend-item"><span class="dot rest"></span>其他状态 <b id="legendRest">0</b></div>
-            </div>
-          </div>
-        </div>
       </div>
 
-      <div class="panel">
-        <div class="panel-head">
-          <h3>最近事件</h3>
-          <button class="link" type="button" data-goto="events">查看全部</button>
-        </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-            <tr>
-              <th>时间</th>
-              <th>任务编号</th>
-              <th>状态</th>
-              <th>耗时</th>
-              <th>错误码</th>
-            </tr>
-            </thead>
-            <tbody id="recentEventsBody">
-            <tr><td colspan="5" class="empty">加载中…</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
+      <div class="panel"><div class="panel-head"><h3>每日作业明细</h3>
+        <select id="reportClass" aria-label="统计维度"><option value="">全部流程</option></select></div>
+        <div class="table-wrap"><table id="dailyTable"></table></div></div>
     </section>
 
-    <!-- 实时事件 -->
-    <section class="view" id="view-events">
-      <div class="panel">
-        <div class="panel-head">
-          <h3>筛选条件</h3>
-          <span class="hint">GET /api/v1/events?task_id=&amp;status=&amp;limit=</span>
-        </div>
-        <div class="panel-body filters">
-          <label class="field">
-            <span>任务编号</span>
-            <input type="text" id="eventTaskId" placeholder="例如 task-1001" autocomplete="off">
-          </label>
-          <label class="field">
-            <span>任务状态</span>
-            <select id="eventStatus">
-              <option value="">全部状态</option>
-              <option value="RECEIVED">已接收</option>
-              <option value="REJECTED">已拒绝</option>
-              <option value="EXECUTING">执行中</option>
-              <option value="RETRYING">重试中</option>
-              <option value="SUCCEEDED">成功</option>
-              <option value="FAILED">失败</option>
-              <option value="SAFE_MODE">安全模式</option>
-            </select>
-          </label>
-          <label class="field">
-            <span>显示条数</span>
-            <select id="eventLimit">
-              <option value="10">10</option>
-              <option value="20" selected>20</option>
-              <option value="50">50</option>
-              <option value="100">100</option>
-            </select>
-          </label>
-          <div class="filter-actions">
-            <button class="btn primary" type="button" id="eventApply">应用筛选</button>
-            <button class="btn ghost" type="button" id="eventReset">重置</button>
+    <section class="view" id="view-logs">
+      <div class="log-switch" role="group" aria-label="日志类型">
+        <button type="button" data-log="events" aria-controls="log-events" aria-pressed="true">分拣事件</button>
+        <button type="button" data-log="exceptions" aria-controls="log-exceptions" aria-pressed="false">异常记录</button>
+        <button type="button" data-log="samples" aria-controls="log-samples" aria-pressed="false">最近识别</button>
+      </div>
+      <div class="log-pane" id="log-events">
+        <div class="panel">
+          <div class="panel-body filters">
+            <label class="field">
+              <span>任务编号</span>
+              <input type="text" id="eventTaskId" placeholder="输入任务编号" autocomplete="off">
+            </label>
+            <label class="field">
+              <span>任务状态</span>
+              <select id="eventStatus">
+                <option value="">全部状态</option>
+                <option value="RECEIVED">已接收</option>
+                <option value="REJECTED">已拒绝</option>
+                <option value="EXECUTING">执行中</option>
+                <option value="RETRYING">重试中</option>
+                <option value="SUCCEEDED">已完成</option>
+                <option value="FAILED">失败</option>
+                <option value="SAFE_MODE">安全模式</option>
+              </select>
+            </label>
+            <label class="field">
+              <span>显示条数</span>
+              <select id="eventLimit">
+                <option value="10">10</option>
+                <option value="20" selected>20</option>
+                <option value="50">50</option>
+                <option value="100">100</option>
+              </select>
+            </label>
+            <div class="filter-actions">
+              <button class="btn primary" type="button" id="eventApply">应用筛选</button>
+              <button class="btn ghost" type="button" id="eventReset">重置</button>
+            </div>
           </div>
         </div>
-      </div>
 
-      <div class="panel">
-        <div class="panel-head">
-          <h3>分拣事件</h3>
-          <span class="hint" id="eventCount">0 条</span>
-        </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-            <tr>
-              <th>时间</th>
-              <th>任务编号</th>
-              <th>状态</th>
-              <th>机械臂</th>
-              <th>类别</th>
-              <th>耗时</th>
-              <th>重试</th>
-              <th>视觉复核</th>
-              <th>错误码</th>
-            </tr>
-            </thead>
-            <tbody id="eventsBody">
-            <tr><td colspan="9" class="empty">加载中…</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </section>
-
-    <!-- 分类统计 -->
-    <section class="view" id="view-statistics">
-      <div class="section-head">
-        <h2>汇总指标</h2>
-        <span class="hint" id="statisticsRange">—</span>
-      </div>
-      <div class="grid grid-4" id="statisticsCards"></div>
-
-      <div class="grid grid-2">
         <div class="panel">
           <div class="panel-head">
-            <h3>类别数量排行</h3>
-            <span class="hint">GET /api/v1/statistics/summary</span>
-          </div>
-          <div class="panel-body" id="statisticsBars"></div>
-        </div>
-        <div class="panel">
-          <div class="panel-head">
-            <h3>类别明细</h3>
-            <span class="hint">数量与占比</span>
+            <h3>分拣事件</h3>
+            <span class="hint" id="eventCount">0 条</span>
           </div>
           <div class="table-wrap">
             <table>
               <thead>
               <tr>
-                <th>类别</th>
-                <th>数量</th>
-                <th>占比</th>
+                <th>时间</th>
+                <th>任务 / 编号</th>
+                <th>状态</th>
+                <th>机械臂 / XY (mm)</th>
+                <th>类别 / 置信度</th>
+                <th>流程耗时</th>
+                <th>重试</th>
+                <th>抓取记录</th>
+                <th>错误码</th>
               </tr>
               </thead>
-              <tbody id="classTableBody">
-              <tr><td colspan="3" class="empty">暂无识别数据</td></tr>
+              <tbody id="eventsBody">
+              <tr><td colspan="9" class="empty">加载中…</td></tr>
               </tbody>
             </table>
           </div>
         </div>
       </div>
-
-      <div class="panel note-panel">
-        <h3>口径说明</h3>
-        <ul class="note-list">
-          <li>任务总数、成功数、失败数来自 <code>sort_task</code> 表，失败数包含 <code>FAILED</code> 与 <code>SAFE_MODE</code>。</li>
-          <li>类别数量来自 <code>detection_event</code> 表；视觉侧尚未写入识别事件时该区域会显示为空。</li>
-          <li>统计区间为最早任务创建时间至当前时间，展示刷新间隔约 2 秒。</li>
-        </ul>
-      </div>
-    </section>
-
-    <!-- 异常日志 -->
-    <section class="view" id="view-exceptions">
-      <div class="panel">
-        <div class="panel-head">
-          <h3>筛选条件</h3>
-          <span class="hint">异常由事件中的错误码与失败状态归纳</span>
+      <div class="log-pane" id="log-exceptions" hidden>
+        <div class="panel">
+          <div class="panel-body filters">
+            <label class="field">
+              <span>关键词</span>
+              <input type="text" id="exceptionKeyword" placeholder="任务编号或错误码" autocomplete="off">
+            </label>
+            <label class="field">
+              <span>异常类型</span>
+              <select id="exceptionType">
+                <option value="">全部异常</option>
+  <option value="OUT_OF_BOUNDS">坐标越界</option>
+  <option value="GRAB_FAILED">抓取失败</option>
+  <option value="ARM_TIMEOUT">动作超时</option>
+  <option value="SERVICE_UNAVAILABLE">服务不可用</option>
+  <option value="LOW_CONFIDENCE">低置信度</option>
+  <option value="ALIGNMENT">定位复核</option>
+  <option value="STOPPED">手动停止</option>
+  <option value="INTERRUPTED">意外中断</option>
+  <option value="ACTION_FAILED">其他失败</option>
+              </select></label><label class="field"><span>发生日期</span><input type="date" id="exceptionDay">
+            </label>
+            <label class="field">
+              <span>显示条数</span>
+              <select id="exceptionLimit">
+                <option value="20">20</option>
+                <option value="50" selected>50</option>
+                <option value="100">100</option>
+              </select>
+            </label>
+            <div class="filter-actions">
+              <button class="btn primary" type="button" id="exceptionApply">应用筛选</button>
+              <button class="btn ghost" type="button" id="exceptionReset">重置</button>
+            </div>
+          </div>
         </div>
-        <div class="panel-body filters">
-          <label class="field">
-            <span>关键词</span>
-            <input type="text" id="exceptionKeyword" placeholder="任务编号或错误码" autocomplete="off">
-          </label>
-          <label class="field">
-            <span>异常类型</span>
-            <select id="exceptionType">
-              <option value="">全部异常</option>
-              <option value="WORKSPACE_REJECTED">坐标越界</option>
-              <option value="SAFE_MODE_ACTIVE">安全模式拦截</option>
-              <option value="INVALID_ARM_ID">机械臂编号无效</option>
-              <option value="VALIDATION_ERROR">参数校验失败</option>
-              <option value="TASK_NOT_FOUND">任务不存在</option>
-              <option value="INTERNAL_ERROR">服务内部错误</option>
-              <option value="STATUS_FAILED">任务失败</option>
-              <option value="STATUS_SAFE_MODE">安全模式停机</option>
-            </select>
-          </label>
-          <label class="field">
-            <span>显示条数</span>
-            <select id="exceptionLimit">
-              <option value="20">20</option>
-              <option value="50" selected>50</option>
-              <option value="100">100</option>
-            </select>
-          </label>
-          <div class="filter-actions">
-            <button class="btn primary" type="button" id="exceptionApply">应用筛选</button>
-            <button class="btn ghost" type="button" id="exceptionReset">重置</button>
+
+        <div class="grid grid-3" id="exceptionCards"></div>
+
+        <div class="panel">
+          <div class="panel-head">
+            <h3>异常明细</h3>
+            <span class="hint" id="exceptionCount">0 条</span>
+          </div>
+          <div class="table-wrap">
+            <table>
+              <thead>
+              <tr>
+                <th>时间</th>
+                <th>任务编号</th>
+                <th>异常类型</th>
+                <th>状态</th>
+                <th>模块 / 说明</th>
+                <th>处理结果</th>
+              </tr>
+              </thead>
+              <tbody id="exceptionBody">
+              <tr><td colspan="6" class="empty">加载中…</td></tr>
+              </tbody>
+            </table>
           </div>
         </div>
       </div>
-
-      <div class="grid grid-3" id="exceptionCards"></div>
-
-      <div class="panel">
-        <div class="panel-head">
-          <h3>异常明细</h3>
-          <span class="hint" id="exceptionCount">0 条</span>
-        </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-            <tr>
-              <th>时间</th>
-              <th>任务编号</th>
-              <th>异常类型</th>
-              <th>状态</th>
-              <th>说明</th>
-              <th>处理结果</th>
-            </tr>
-            </thead>
-            <tbody id="exceptionBody">
-            <tr><td colspan="6" class="empty">加载中…</td></tr>
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      <div class="panel note-panel">
-        <h3>接口缺口说明</h3>
-        <p>当前后端契约未提供独立的异常查询接口（<code>/api/exceptions</code>），因此本页从 <code>/api/v1/events</code> 中筛选带错误码或失败状态的事件。异常明细（模块、是否重试、最终结果）已持久化在 <code>exception_event</code> 表，待接口补齐后可直接切换数据源。</p>
+      <div class="log-pane" id="log-samples" hidden>
+        <div class="panel"><div class="panel-head"><h3>最近识别</h3><span class="hint">像素坐标 · 含预览识别</span></div>
+          <div id="latestSamples" class="panel-body"></div></div>
       </div>
     </section>
 
@@ -364,10 +274,9 @@
       <div class="panel">
         <div class="panel-head">
           <h3>动作指令</h3>
-          <span class="hint">POST /api/v1/robot/actions/{action}</span>
         </div>
         <div class="panel-body">
-          <p class="panel-desc">点击按钮后由后端转发到板子上的 <code>robot_agent.py</code>（端口 5005）执行。同一时刻只允许一个动作运行，执行期间其他按钮自动禁用。</p>
+          <p class="panel-desc">操作将驱动机械臂，请清空活动范围。</p>
           <div class="robot-action-grid" id="robotActionGrid"></div>
           <div class="form-footer robot-footer">
             <button class="btn danger" type="button" id="robotStopBtn">停止当前动作</button>
@@ -377,16 +286,21 @@
         </div>
       </div>
 
-      <div class="panel note-panel">
-        <h3>动作说明</h3>
-        <ul class="note-list">
-          <li><code>归位</code>：6 个舵机回到安全位 <code>[90,90,90,90,90,90]</code>。</li>
-          <li><code>跳舞</code>：循环 8 组姿态两轮，约 9 秒。</li>
-          <li><code>积木堆叠</code>：把棕色积木依次叠到黄、红、绿、蓝方块上，约 26 秒。</li>
-          <li><code>挥手</code>：手臂交替摆动 3 次，约 4 秒。</li>
-          <li><code>夹爪张开 / 夹爪闭合</code>：单独控制第 6 号夹爪舵机。</li>
-          <li>实机动作会真实驱动舵机，请确认工作范围内无障碍；现场急停始终优先于软件停止。</li>
-        </ul>
+      <div class="panel danger-panel">
+        <div class="panel-head">
+          <h3>软件安全停止</h3>
+        </div>
+        <form class="panel-body form" id="safetyForm" novalidate>
+          <p class="panel-desc">停止接收新任务。紧急情况请使用现场 K2 急停。</p>
+          <label class="field">
+            <span>停止原因</span>
+            <input type="text" name="reason" value="操作员手动停止" required autocomplete="off">
+          </label>
+          <div class="form-footer">
+            <button class="btn danger" type="submit" id="safetyBtn">触发安全停止</button>
+            <span class="form-msg" id="safetyMsg"></span>
+          </div>
+        </form>
       </div>
     </section>
 
@@ -405,21 +319,20 @@
         <div class="panel">
           <div class="panel-head">
             <h3>摄像头画面</h3>
-            <span class="hint">GET /api/v1/gesture/frame</span>
           </div>
           <div class="panel-body">
             <div class="gesture-preview">
               <img id="gesturePreview" alt="板子摄像头实时画面" hidden>
               <p class="gesture-placeholder" id="gesturePlaceholder">开启手势控制或仅开启识别后显示画面</p>
             </div>
-            <p class="panel-desc">开启手势控制会同时打开摄像头，识别后机械臂会移动。请先摆好料筐和积木，清空活动范围。</p>
+            <p class="panel-desc">识别手势后机械臂会移动，请清空活动范围。</p>
             <div class="form-footer gesture-footer">
               <button class="btn primary" type="button" id="gestureControlToggle">开启手势控制</button>
               <button class="btn" type="button" id="gestureToggle">仅开启识别</button>
               <button class="btn danger" type="button" id="gestureStopAction">停止当前动作</button>
               <span class="form-msg" id="gestureMsg"></span>
             </div>
-            <p class="panel-desc">比出剪刀手后立即撤手。系统会关闭手势相机，切到分拣相机并回到观察位，连续分拣白框内的平铺积木或一堆叠齐的积木。运行中请勿放置积木。</p>
+            <p class="panel-desc">比出剪刀手后立即撤手，运行中请勿放置积木。</p>
           </div>
         </div>
 
@@ -437,7 +350,6 @@
             <div class="gesture-error hidden" id="gestureError"></div>
             <div class="section-head gesture-history-head">
               <h2>最近识别历史</h2>
-              <span class="hint">按时间倒序，最多 10 条</span>
             </div>
             <div class="gesture-history" id="gestureHistory">
               <p class="empty">暂无识别记录。</p>
@@ -464,15 +376,6 @@
         </div>
       </div>
 
-      <div class="panel note-panel">
-        <h3>说明</h3>
-        <ul class="note-list">
-          <li>画面与手势类别由板子上常驻的 <code>robot_agent</code>（MediaPipe）产出，经后端 <code>GET /api/v1/gesture/*</code> 透传。</li>
-          <li>仅开启识别时可预览手势，不会驱动机械臂。开启手势控制后请留在本页，剪刀手触发时会自动切到垃圾分拣。</li>
-          <li>状态为 <code>ERROR</code> 时多为摄像头被 <code>Face.ipynb</code> 等程序占用，请先释放摄像头再重新开启识别。</li>
-          <li>连续分拣时请保持分拣页面可见。需要调整积木时，先点「停止当前动作」，确认机械臂完全静止后再操作。</li>
-        </ul>
-      </div>
     </section>
 
     <!-- 垃圾分拣 -->
@@ -521,18 +424,12 @@
         <div class="panel">
           <div class="panel-head">
             <h3>识别结果</h3>
-            <span class="hint" id="visionDetector"></span>
             <span class="hint" id="visionAge">—</span>
           </div>
           <div class="panel-body">
-            <div class="vision-subhead">
-              <span>物品识别</span>
-              <span class="hint" id="visionModel">模型 —</span>
-            </div>
             <div class="vision-result">
               <div class="vision-class">
                 <span class="vision-class-label" id="visionClass">无目标</span>
-                <span class="hint mono" id="visionRaw">class_id —</span>
               </div>
               <dl class="vision-kv">
                 <div><dt>置信度</dt><dd id="visionConfidence">—</dd></div>
@@ -540,35 +437,13 @@
                 <div><dt>识别耗时</dt><dd id="visionInference">—</dd></div>
               </dl>
             </div>
-            <details id="reviewPanel">
-              <summary>识别反馈 · <span id="reviewCount">本机记录</span></summary>
-              <p>仅保存在当前浏览器，最多 40 条。冻结图片不会暂停机械臂。</p>
-              <button type="button" class="btn" id="freezeReview" disabled>冻结本帧</button>
-              <button type="button" class="btn" id="exportReview">导出记录</button>
-              <label><input type="checkbox" id="autoReview"> 自动记录异常</label>
-              <div id="reviewEdit" hidden>
-                <img id="reviewImage" style="width:100%" alt="冻结的相机原图">
-                <select id="reviewBox"></select>
-                <select id="reviewKind">
-                  <option>分类错误</option><option>漏检</option><option>背景误报</option>
-                  <option>识别正确</option><option>抓取失败</option><option>投放错误</option>
-                </select>
-                <select id="reviewClass"><option value="">选择正确类别</option>
-                  <option value="hazardous">有害</option><option value="kitchen">厨余</option>
-                  <option value="recyclable">可回收</option><option value="other">其他</option>
-                </select>
-                <button type="button" class="btn" id="saveReview">保存反馈</button>
-              </div>
-              <p id="reviewStats"></p>
-              <p id="reviewNote" role="status"></p>
-            </details>
             <div id="whiteTarget" class="white-target">等待白区定位</div>
             <div class="stack-station">
               <div><strong id="stackLayers">堆叠识别</strong>
                 <div class="hint" id="stackDetail" role="status">等待相机画面</div>
               </div>
               <button type="button" class="btn primary" id="stackSort" disabled>开启自动逐层分拣</button>
-              <div class="hint" id="stackGuide" role="status">一次开启，自动适应 1–4 层。运行中请勿伸手。</div>
+              <div class="hint" id="stackGuide" role="status"></div>
             </div>
             <ul class="vision-list" id="visionList"></ul>
             <dialog id="gripDecision" aria-labelledby="gripTitle">
@@ -600,54 +475,6 @@
         </div>
       </div>
 
-      <div class="panel dataset-capture-panel" id="datasetCapturePanel">
-        <div class="panel-head">
-          <h3>训练数据采集</h3>
-          <span class="hint">仅下载当前帧，不驱动机械臂</span>
-        </div>
-        <div class="panel-body form">
-          <div class="form-row form-row-3">
-            <label class="field">
-              <span>样本类型</span>
-              <select id="datasetCaptureType">
-                <option value="positive">正样本：地图中有方块</option>
-                <option value="negative">负样本：地图中无方块</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>正样本预期类别</span>
-              <select id="datasetExpectedClass">
-                <option value="recyclable">可回收物（蓝）</option>
-                <option value="hazardous">有害垃圾（红）</option>
-                <option value="kitchen">厨余（绿）</option>
-                <option value="other">其他（黄）</option>
-                <option value="mixed">多方块混合</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>采集会话（英文）</span>
-              <input id="datasetSession" type="text" autocomplete="off" maxlength="64">
-            </label>
-          </div>
-          <div class="form-footer dataset-capture-actions">
-            <button class="btn primary" type="button" id="datasetCaptureBtn" disabled>采集正样本</button>
-            <span class="form-msg" id="datasetCaptureStatus">等待摄像头画面…</span>
-          </div>
-          <p class="panel-desc">正样本需在 LabelMe 中框住每个完整方块；负样本的空框 JSON 也需确认画面确实没有方块。每次改变位置、光照或方块姿态后再采集；浏览器下载目录请选择全英文路径。</p>
-        </div>
-      </div>
-
-      <div class="panel note-panel">
-        <h3>分拣说明</h3>
-        <ul class="note-list">
-          <li>板端运行 block-full-v3-map32-best。适用边长 29 mm 的积木，以抓取点判断是否在框内，坐标以底座为原点。</li>
-          <li>保持积木竖直叠齐。超出已标定范围时仅显示预览。叠齐后核对层数和顶层类别。</li>
-          <li>请清空机械臂活动范围。观察位偏离时点「回到白区观察位」，核对青线和黑框重合后再分拣。红区只识别，不下探。</li>
-          <li>单次优先选择靠近画面中心的可达目标。手动连续分拣最多 10 次，等待 25 秒无目标时结束。剪刀手触发的连续分拣会在空场时继续等待，请点「停止连续分拣」结束。原位复核不能确认是否入筐。</li>
-          <li>投放沿用板上 ANY_BINS 料筐姿态。停止按钮会中止后续指令，已下发的舵机动作可能仍会完成。</li>
-          <li>摄像头同一时刻只能被一个功能占用：开启本页摄像头会自动关闭手势识别。</li>
-        </ul>
-      </div>
     </section>
 
     <section class="view" id="view-voice">
@@ -658,7 +485,7 @@
             <span class="badge badge-gesture-stopped" id="voiceStatusBadge">未开启</span>
           </div>
           <div class="panel-body">
-            <p class="panel-desc">开启识别后直接说话。开启语音控制后，说“再见”或“跳舞”会让机械臂移动，请先清空活动区域。</p>
+            <p class="panel-desc">语音控制会驱动机械臂，请清空活动范围。</p>
             <div class="voice-display">
               <svg class="waveform" aria-hidden="true" viewBox="0 0 200 40" stroke="currentColor" stroke-width="3" stroke-linecap="round">
                 <path d="M4 19v2"/><path d="M10 18v4"/><path d="M16 16v8"/><path d="M22 18v4"/><path d="M28 14v12"/><path d="M34 9v22"/><path d="M40 15v10"/><path d="M46 17v6"/><path d="M52 13v14"/><path d="M58 8v24"/><path d="M64 4v32"/><path d="M70 13v14"/><path d="M76 10v20"/><path d="M82 16v8"/><path d="M88 11v18"/><path d="M94 5v30"/><path d="M100 2v36"/><path d="M106 10v20"/><path d="M112 15v10"/><path d="M118 9v22"/><path d="M124 14v12"/><path d="M130 11v18"/><path d="M136 6v28"/><path d="M142 11v18"/><path d="M148 17v6"/><path d="M154 14v12"/><path d="M160 10v20"/><path d="M166 15v10"/><path d="M172 17v6"/><path d="M178 16v8"/><path d="M184 18v4"/><path d="M190 19v2"/><path d="M196 19v2"/>
@@ -694,113 +521,6 @@
       </div>
     </section>
 
-    <section class="view" id="view-tasks">
-      <div class="grid grid-2">
-        <div class="panel">
-          <div class="panel-head">
-            <h3>新建分拣任务</h3>
-            <span class="hint">POST /api/v1/tasks</span>
-          </div>
-          <form class="panel-body form" id="createTaskForm" novalidate>
-            <div class="form-row">
-              <label class="field">
-                <span>任务编号 task_id</span>
-                <input type="text" name="task_id" id="createTaskId" required autocomplete="off">
-              </label>
-              <label class="field">
-                <span>机械臂 arm_id</span>
-                <select name="arm_id">
-                  <option value="arm_1">arm_1</option>
-                </select>
-              </label>
-            </div>
-            <div class="form-row form-row-3">
-              <label class="field">
-                <span>X 坐标 (mm)</span>
-                <input type="number" name="x_mm" value="120" step="0.1" required>
-              </label>
-              <label class="field">
-                <span>Y 坐标 (mm)</span>
-                <input type="number" name="y_mm" value="80" step="0.1" required>
-              </label>
-              <label class="field">
-                <span>Z 坐标 (mm)</span>
-                <input type="number" name="z_mm" value="15" step="0.1" required>
-              </label>
-            </div>
-            <div class="form-row">
-              <label class="field">
-                <span>标定编号 calibration_id</span>
-                <input type="text" name="calibration_id" value="calib-001" required autocomplete="off">
-              </label>
-              <label class="field">
-                <span>投放箱 bin_id</span>
-                <select name="bin_id">
-                  <option value="bin_recyclable">可回收物</option>
-                  <option value="bin_hazardous">有害垃圾</option>
-                  <option value="bin_kitchen">厨余垃圾</option>
-                  <option value="bin_other">其他垃圾</option>
-                </select>
-              </label>
-            </div>
-            <div class="form-row">
-              <label class="field">
-                <span>超时时间 timeout_ms</span>
-                <input type="number" name="timeout_ms" value="15000" min="1" step="1" required>
-              </label>
-              <label class="field checkbox-field">
-                <span>工作区校验 workspace_ok</span>
-                <label class="checkbox"><input type="checkbox" name="workspace_ok" checked> 目标点位于有效工作区内</label>
-              </label>
-            </div>
-            <div class="form-footer">
-              <button class="btn primary" type="submit" id="createTaskBtn">提交任务</button>
-              <button class="btn ghost" type="button" id="randomTaskBtn">随机任务编号</button>
-              <span class="form-msg" id="createTaskMsg"></span>
-            </div>
-          </form>
-        </div>
-
-        <div class="panel danger-panel">
-          <div class="panel-head">
-            <h3>软件安全停止</h3>
-            <span class="hint">POST /api/v1/safety/stop</span>
-          </div>
-          <form class="panel-body form" id="safetyForm" novalidate>
-            <p class="panel-desc">写入系统状态为 <code>SAFE_MODE</code>，之后的任务请求将返回 409。现场 K2 急停始终拥有更高优先级。</p>
-            <label class="field">
-              <span>停止原因 reason</span>
-              <input type="text" name="reason" value="演示手动停止" required autocomplete="off">
-            </label>
-            <div class="form-footer">
-              <button class="btn danger" type="submit" id="safetyBtn">触发安全停止</button>
-              <span class="form-msg" id="safetyMsg"></span>
-            </div>
-          </form>
-        </div>
-      </div>
-
-      <div class="panel">
-        <div class="panel-head">
-          <h3>任务查询</h3>
-          <span class="hint">GET /api/v1/tasks/{taskId}</span>
-        </div>
-        <div class="panel-body">
-          <div class="filters">
-            <label class="field">
-              <span>任务编号</span>
-              <input type="text" id="queryTaskId" placeholder="输入已提交的 task_id" autocomplete="off">
-            </label>
-            <div class="filter-actions">
-              <button class="btn primary" type="button" id="queryTaskBtn">查询任务</button>
-            </div>
-          </div>
-          <div id="taskResult" class="task-result">
-            <p class="empty">尚未查询任务。</p>
-          </div>
-        </div>
-      </div>
-    </section>
   </main>
 </div>
 

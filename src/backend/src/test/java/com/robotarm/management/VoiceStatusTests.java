@@ -11,7 +11,7 @@ import org.springframework.boot.test.context.SpringBootTest;
 import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
-        properties = "spring.datasource.url=jdbc:h2:mem:voicecheck")
+        properties = {"spring.profiles.active=test","spring.datasource.url=jdbc:h2:mem:voicecheck"})
 @EnabledIfEnvironmentVariable(named = "CHECK_BOARD_VOICE", matches = "true")
 class VoiceStatusTests {
     @Test

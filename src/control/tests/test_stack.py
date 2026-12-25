@@ -256,3 +256,41 @@ def test_height_projection_depends_on_base():
     assert abs(near[1,1]-far[1,1]) > 80
     assert check_height(mat,[0,238],cfg,[260,174,68]) < 8
     assert check_height(mat,[0,285],cfg,[260,174,68]) > 18
+
+
+def test_two_floor_tops_override_false_four_layer_seams():
+    import cv2
+    from src.control.white_sort.stack import floor_pair
+    from src.control.white_sort.geometry import Mat,rectify
+    cfg=config()
+    mat=Mat(rectify(cfg['return_view_px']) + [15,-5],cfg)
+    im=np.full((480,640,3),215,np.uint8)
+    cv2.fillConvexPoly(im,np.int32([[252,30],[258,101],[348,99],[352,35]]),(15,20,175))
+    cv2.fillConvexPoly(im,np.int32([[310,178],[225,250],[314,310],[398,235]]),(185,40,10))
+    blue=dict(class_id='recyclable',bbox_px=[211,170,204,219],xy_mm=[-1.4,232.1],confidence=.95,reachable=True)
+    red=dict(class_id='hazardous',bbox_px=[228,26,139,149],xy_mm=[-4.1,291.7],confidence=.95,reachable=True)
+    data=dict(pose=dict(ok=True),outline=[1],detections=[blue,red])
+    anchor=(313,276,102,199)
+    with patch('src.control.white_sort.stack.find_mat',return_value=mat), \
+         patch('src.control.white_sort.stack.stack_anchor',return_value=anchor):
+        result=Stack().observe(im,data,cfg,1)
+        assert result['layers']==1 and not result['blocked']
+        with patch('src.control.white_sort.height_projection.check_height',return_value=9):
+            assert not floor_pair(im,data,cfg,anchor)
+        assert not floor_pair(im,dict(data,pose=dict(ok=False)),cfg,anchor)
+        assert not floor_pair(im,dict(data,detections=[red,dict(blue,reachable=False)]),cfg,anchor)
+        assert not floor_pair(im,dict(data,detections=[red,dict(blue,xy_mm=[-1.4,266])]),cfg,anchor)
+        assert not floor_pair(np.full_like(im,215),data,cfg,anchor)
+
+
+def test_projected_tall_stack_must_occlude_far_border():
+    import cv2
+    from src.control.white_sort.stack import visible_far_border, four_projection
+    from src.control.white_sort.geometry import Mat,rectify
+    cfg=config()
+    mat=Mat(rectify(cfg['return_view_px']) + [15,-5],cfg)
+    im=np.full((480,640,3),210,np.uint8)
+    cv2.polylines(im,[np.int32(mat.outline())],True,(20,20,20),3)
+    assert visible_far_border(im,mat,[0,227],four_projection(cfg))
+    im[:80,252:350]=40
+    assert not visible_far_border(im,mat,[0,227],four_projection(cfg))

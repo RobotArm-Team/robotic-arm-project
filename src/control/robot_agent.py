@@ -1110,6 +1110,15 @@ class Handler(BaseHTTPRequestHandler):
         path = self.path.split("?")[0].rstrip("/")
         if path in ("/health", ""):
             self._send(200, {"status": "READY", "dry_run": DRY_RUN})
+        elif path == "/sort-feed":
+            import sys
+            from urllib.parse import parse_qs
+            if __package__:
+                from .sort_feed import feed
+            else:
+                from sort_feed import feed
+            offset = parse_qs(self.path.partition("?")[2]).get("after", ["0"])[0]
+            self._send(200, feed(sys.modules[__name__], int(offset)))
         elif path == "/state":
             self._send(200, CTRL.state())
         elif path == "/actions":

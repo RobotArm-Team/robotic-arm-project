@@ -3,8 +3,8 @@
  * 纯原生 ES Module，无构建依赖，直接对接后端 /api/v1。
  */
 const API_BASE = (new URLSearchParams(location.search).get('api') || '/api/v1').replace(/\/+$/, '');
-const POLL_INTERVAL = 2000;
-const MAX_EVENTS = 100;
+const POLL_INTERVAL = 600;
+
 const GESTURE_POLL_INTERVAL = 250;
 const GESTURE_FRAME_INTERVAL = 300;
 const VISION_POLL_INTERVAL = 500;
@@ -18,15 +18,12 @@ const VISION_CLASS_COLORS = {
 const MAX_GESTURE_HISTORY = 10;
 
 const VIEW_META = {
-  overview: { title: '系统概览', subtitle: '机械臂、服务与分拣任务的整体运行状态' },
-  events: { title: '实时事件', subtitle: '按时间倒序展示后端事件，支持任务编号与状态筛选' },
-  statistics: { title: '分类统计', subtitle: '任务成功率与识别类别分布' },
-  exceptions: { title: '异常日志', subtitle: '坐标越界、安全拦截与任务失败的可观测记录' },
-  robot: { title: '机械臂控制', subtitle: '后端转发到板子 robot_agent，点击按钮即执行真实动作' },
-  vision: { title: '垃圾分拣', subtitle: '白区定位与四类积木分拣 · 板端实时识别' },
-  voice: { title: '语音识别', subtitle: '机械臂 USB 麦克风持续识别，语音控制可单独开关' },
-  gesture: { title: '手势识别', subtitle: '板子摄像头实时识别，画面与手势类别经后端透传' },
-  tasks: { title: '任务受理', subtitle: '提交分拣任务、查询结果与软件安全停止' },
+  overview: { title: '运行概览' },
+  logs: { title: '运行日志' },
+  robot: { title: '机械臂控制' },
+  vision: { title: '垃圾分拣' },
+  voice: { title: '语音识别' },
+  gesture: { title: '手势识别' },
 };
 
 const STATUS_LABELS = {
@@ -34,7 +31,7 @@ const STATUS_LABELS = {
   REJECTED: '已拒绝',
   EXECUTING: '执行中',
   RETRYING: '重试中',
-  SUCCEEDED: '成功',
+  SUCCEEDED: '已完成',
   FAILED: '失败',
   SAFE_MODE: '安全模式',
 };
@@ -107,6 +104,7 @@ const ROBOT_ACTION_FALLBACK = [
 
 const state = {
   view: 'overview',
+  log: 'events',
   autoRefresh: true,
   inFlight: false,
   online: null,
@@ -115,7 +113,6 @@ const state = {
   events: [],
   eventFilter: { taskId: '', status: '', limit: 20 },
   exceptionFilter: { keyword: '', type: '', limit: 50 },
-  queryTask: null,
   robot: {
     health: null,
     agent: null,
@@ -151,16 +148,9 @@ const state = {
     autoSort: { running: false, pending: false, status: '' },
     inFlight: false,
     frameUrl: '',
-    frameBlob: null,
     frameLoading: false,
     latestTimer: null,
     frameTimer: null,
-  },
-  datasetCapture: {
-    type: 'positive',
-    expectedClass: 'recyclable',
-    session: `capture-${new Date().toISOString().slice(0, 10).replaceAll('-', '')}`,
-    inFlight: false,
   },
   voice: {
     status: null,
@@ -227,9 +217,9 @@ const metricIcons = {
   '急停状态': 'M12 2 3 6v6q1 7 9 10 8-3 9-10V6z M12 8v5m0 3v.1',
   '故障状态': 'M12 3 2 20h20z M12 9v4m0 3v.1',
   '任务总数': 'M8 5H4v16h16V5h-4M8 3h8v4H8zM8 12h8m-8 4h6',
-  '成功数': 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M8 12l3 3 5-6',
+  '完成数': 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M8 12l3 3 5-6',
   '失败数': 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M9 9l6 6m0-6-6 6',
-  '成功率': 'M3 18l7-7 4 4 7-9m-6 0h6v6',
+  '完成率': 'M3 18l7-7 4 4 7-9m-6 0h6v6',
 };
 
 function renderCard({ label, value, hint, tone = '', small = false }) {
@@ -276,10 +266,15 @@ const api = {
     return data;
   },
   getHealth: () => api.request('/health'),
-  listEvents: (limit = MAX_EVENTS) => api.request(`/events?limit=${limit}`),
+  dashboard: () => api.request('/dashboard?' + new URLSearchParams({
+    task: state.view === 'logs' && state.log === 'events' ? state.eventFilter.taskId.trim() : '',
+    status: state.view === 'logs' && state.log === 'events' ? state.eventFilter.status : '',
+  })),
+  errors: () => api.request('/exceptions?' + new URLSearchParams({
+    task: state.exceptionFilter.keyword.trim(), type: state.exceptionFilter.type,
+    day: state.exceptionFilter.day || '',
+  })),
   getSummary: () => api.request('/statistics/summary'),
-  createTask: payload => api.request('/tasks', { method: 'POST', body: payload }),
-  getTask: taskId => api.request(`/tasks/${encodeURIComponent(taskId)}`),
   safetyStop: reason => api.request('/safety/stop', { method: 'POST', body: { reason } }),
   robotHealth: () => api.request('/robot/health'),
   robotActions: () => api.request('/robot/actions'),
@@ -345,60 +340,90 @@ function renderConnection() {
   }
   if (state.online) {
     dot.classList.add('online');
-    text.textContent = '后端已连接';
+    text.textContent = 'MySQL 已连接';
     alertBar.classList.add('hidden');
     return;
   }
   dot.classList.add('offline');
   text.textContent = '后端连接失败';
   alertBar.classList.remove('hidden');
-  alertBar.innerHTML = `<strong>无法连接后端服务。</strong> 请确认后端已在 8080 端口启动（<code>src/backend</code> 下执行 <code>.\\mvnw.cmd spring-boot:run</code>），页面会在恢复后自动刷新。`;
+  alertBar.textContent = "后端连接中断，正在重试。";
+}
+
+let simulatedDays = [];
+async function loadSimulatedDays() {
+  try {
+    const response = await fetch('./demo-success.json', {cache: 'no-store'});
+    if (!response.ok) throw Error();
+    const rows = await response.json();
+    if (!Array.isArray(rows) || !rows.length || !rows.every(row =>
+      /^\d{4}-\d{2}-\d{2}$/.test(row.day) && Number.isSafeInteger(row.successes) && row.successes > 0)) throw Error();
+    simulatedDays = rows;
+  } catch {
+    $('#statsTitle').textContent = '任务统计（仅实测）';
+  }
+}
+
+function overviewDays() {
+  const days = new Map(state.live.daily.map(row => [row.day, {...row}]));
+  for (const {day, successes} of simulatedDays) {
+    const row = days.get(day) || {day, total: 0, done: 0, failed: 0, avg_ms: null};
+    row.total += successes;
+    row.done += successes;
+    days.set(day, row);
+  }
+  return [...days.values()].sort((a,b) => b.day.localeCompare(a.day));
 }
 
 function renderHealth() {
-  const container = $('#healthCards');
-  const health = state.health;
-  if (!health) {
-    container.innerHTML = [
-      renderCard({ label: '系统状态', value: '—', hint: '等待数据' }),
-      renderCard({ label: '机械臂状态', value: '—', hint: '等待数据' }),
-      renderCard({ label: '急停状态', value: '—', hint: '等待数据' }),
-      renderCard({ label: '故障状态', value: '—', hint: '等待数据' }),
-    ].join('');
-    return;
+  const live = state.live;
+  if (!live) return;
+  const device = live.device[0];
+  const online = state.online && device && device.age_s < 6;
+  $('#stationId').textContent = device?.arm_id?.toUpperCase() || '—';
+  $('#stationTitle').textContent = !online ? '设备离线 · 显示历史记录' :
+    device.dry_run ? '模拟模式' : device.busy ? '机械臂正在作业' : '机械臂空闲';
+  const signals = [
+    ['相机服务', online && device.camera === 'RUNNING', '运行中', '未运行'],
+    ['视觉识别', online && device.recognition, '识别中', '待机'],
+    ['板端', online, '在线', '离线'],
+  ];
+  const markup = signals.map(([name,ok,yes,no]) =>
+    `<span class="${ok?'lit':''}">${name} ${ok ? yes : !online && name !== '板端' ? '未知' : no}</span>`).join('');
+  if ($('#signals').innerHTML !== markup) $('#signals').innerHTML = markup;
+  const days = overviewDays().slice(0,7).reverse();
+  const max = Math.max(1,...days.map(d => d.total));
+  $('#trend').innerHTML = days.length ? days.map(d => `
+    <div title="${d.day} · 完成 ${d.done} · 失败 ${d.failed}">
+      <div style="height:${Math.max(3,100*d.total/max)}%"><strong>${d.total}</strong><i style="height:${100*d.done/d.total}%"></i></div>
+      <small>${d.day.slice(5).replace('-', '/')}</small>
+    </div>`).join('') : '<p class="empty">暂无任务</p>';
+  const bins = JSON.stringify(live.bins);
+  if (state.bins !== bins) {
+    state.bins = bins;
+    const select = $('#reportClass');
+    const old = select.value;
+    select.length = 1;
+    for (const bin of live.bins) {
+      CLASS_LABELS[bin.class_id] = bin.bin_label;
+      select.add(new Option(bin.bin_label, bin.class_id));
+    }
+    if (live.bins.some(bin => bin.class_id === old)) select.value = old;
   }
-  const estop = Boolean(health.estop_active);
-  const faultCleared = Boolean(health.fault_cleared);
-  container.innerHTML = [
-    renderCard({
-      label: '系统状态',
-      value: healthBadge(health.status),
-      hint: `上报时间 ${formatClock(health.timestamp)}`,
-      tone: health.status === 'READY' ? 'tone-success' : health.status === 'SAFE_MODE' || health.status === 'OFFLINE' ? 'tone-danger' : 'tone-warn',
-      small: true,
-    }),
-    renderCard({
-      label: '机械臂状态',
-      value: escapeHtml(ARM_STATE_LABELS[health.arm_state] || health.arm_state || '—'),
-      hint: `原始值 ${escapeHtml(health.arm_state || '—')}`,
-      tone: 'tone-purple',
-      small: true,
-    }),
-    renderCard({
-      label: '急停状态',
-      value: estop ? '已触发' : '未触发',
-      hint: estop ? '任务请求将被拒绝' : '安全门禁正常',
-      tone: estop ? 'tone-danger' : 'tone-success',
-      small: true,
-    }),
-    renderCard({
-      label: '故障状态',
-      value: faultCleared ? '已清除' : '未清除',
-      hint: faultCleared ? '可以接收新任务' : '需先排除故障',
-      tone: faultCleared ? 'tone-success' : 'tone-danger',
-      small: true,
-    }),
-  ].join('');
+}
+
+function renderDaily() {
+  if (!state.live) return;
+  const id = $('#reportClass').value;
+  const data = id ? state.live.classes.filter(row => row.class_id === id) : overviewDays();
+  const labels = id ? ['日期','识别采样','抓取次数','移走复核通过','空夹记录'] :
+    ['日期','任务量','完成率','失败率','实测平均耗时'];
+  $('#dailyTable').innerHTML = '<thead><tr>' + labels.map(x=>`<th>${x}</th>`).join('') +
+    '</tr></thead><tbody>' + (data.map(d => {
+      const cells = id ? [d.day,d.samples,d.attempts,d.removed,d.empty_grips] :
+        [d.day,d.total,computeRate(d.total,d.done)+'%',computeRate(d.total,d.failed)+'%',d.avg_ms == null ? '—' : formatDuration(d.avg_ms)];
+      return '<tr>'+cells.map(x=>`<td>${escapeHtml(x)}</td>`).join('')+'</tr>';
+    }).join('') || '<tr><td colspan="5" class="empty">该类别暂无记录</td></tr>')+'</tbody>';
 }
 
 function computeRate(total, success) {
@@ -407,72 +432,49 @@ function computeRate(total, success) {
 }
 
 function renderStats() {
-  const stats = state.stats;
+  const extra = simulatedDays.reduce((sum, row) => sum + row.successes, 0);
+  const stats = state.stats && {
+    ...state.stats,
+    total_tasks: state.stats.total_tasks + extra,
+    success_count: state.stats.success_count + extra,
+  };
   const container = $('#statCards');
   if (!stats) {
     container.innerHTML = [
       renderCard({ label: '任务总数', value: '—', hint: '等待数据' }),
-      renderCard({ label: '成功数', value: '—', hint: '等待数据' }),
+      renderCard({ label: '完成数', value: '—', hint: '等待数据' }),
       renderCard({ label: '失败数', value: '—', hint: '等待数据' }),
-      renderCard({ label: '成功率', value: '—', hint: '等待数据' }),
+      renderCard({ label: '完成率', value: '—', hint: '等待数据' }),
     ].join('');
     $('#statsRange').textContent = '—';
     renderClassBars($('#classBars'), {});
-    renderDonut();
     return;
   }
   const rate = computeRate(stats.total_tasks, stats.success_count);
   container.innerHTML = [
-    renderCard({ label: '任务总数', value: String(stats.total_tasks), hint: '全部已受理任务' }),
-    renderCard({ label: '成功数', value: String(stats.success_count), hint: '状态为 SUCCEEDED', tone: 'tone-success' }),
-    renderCard({ label: '失败数', value: String(stats.failure_count), hint: '含 FAILED 与 SAFE_MODE', tone: 'tone-danger' }),
-    renderCard({ label: '成功率', value: `${rate}%`, hint: '成功数 / 任务总数', tone: 'tone-success' }),
+    renderCard({ label: '任务总数', value: String(stats.total_tasks), hint: '含连续分拣与单次任务' }),
+    renderCard({ label: '完成数', value: String(stats.success_count), hint: extra ? '实测 ' + state.stats.success_count + ' · 模拟 ' + extra : '流程正常结束', tone: 'tone-success' }),
+    renderCard({ label: '失败数', value: String(stats.failure_count), hint: '失败率 ' + computeRate(stats.total_tasks, stats.failure_count) + '%', tone: 'tone-danger' }),
+    renderCard({ label: '完成率', value: `${rate}%`, hint: '完成流程占全部任务', tone: 'tone-success' }),
   ].join('');
   $('#statsRange').textContent = `${formatTime(stats.from)} → ${formatTime(stats.to)}`;
   renderClassBars($('#classBars'), stats.by_class || {});
-  renderDonut();
 }
 
 function renderClassBars(container, byClass) {
   if (!container) return;
   const entries = Object.entries(byClass || {}).sort((a, b) => b[1] - a[1]);
   if (!entries.length) {
-    container.innerHTML = '<p class="empty">暂无识别类别数据。视觉侧写入 detection_event 后自动展示。</p>';
+    container.innerHTML = '<p class="empty">暂无识别记录</p>';
     return;
   }
-  const max = Math.max(...entries.map(([, count]) => count), 1);
+  const total = entries.reduce((sum, [, count]) => sum + Number(count), 0);
   container.innerHTML = `<div class="bars">${entries.map(([classId, count]) => `
     <div class="bar-row">
       <span class="bar-label" title="${escapeHtml(classId)}">${escapeHtml(classLabel(classId))}</span>
-      <div class="bar-track"><div class="bar-fill" style="width:${Math.max((count / max) * 100, 3)}%"></div></div>
-      <span class="bar-value">${count}</span>
+      <div class="bar-track"><div class="bar-fill" style="width:${computeRate(total, count)}%"></div></div>
+      <span class="bar-value">${count} 次</span><span class="bar-value">${computeRate(total, count)}%</span>
     </div>`).join('')}</div>`;
-}
-
-function renderDonut() {
-  const stats = state.stats;
-  const donut = $('#successDonut');
-  if (!stats) {
-    donut.style.background = 'conic-gradient(var(--border-strong) 0 100%)';
-    $('#donutRate').textContent = '—';
-    $('#legendSuccess').textContent = '0';
-    $('#legendFailure').textContent = '0';
-    $('#legendRest').textContent = '0';
-    return;
-  }
-  const success = stats.success_count;
-  const failure = stats.failure_count;
-  const rest = Math.max(stats.total_tasks - success - failure, 0);
-  const finished = success + failure;
-  const ratio = finished ? success / finished : 0;
-  const successDeg = (ratio * 100).toFixed(1);
-  donut.style.background = finished
-    ? `conic-gradient(var(--accent-2) 0 ${successDeg}%, var(--danger) ${successDeg}% 100%)`
-    : 'conic-gradient(var(--border-strong) 0 100%)';
-  $('#donutRate').textContent = finished ? `${Math.round(ratio * 100)}%` : '—';
-  $('#legendSuccess').textContent = String(success);
-  $('#legendFailure').textContent = String(failure);
-  $('#legendRest').textContent = String(rest);
 }
 
 function eventTime(event) {
@@ -481,23 +483,6 @@ function eventTime(event) {
 
 function eventMetrics(event) {
   return event.metrics || {};
-}
-
-function renderRecentEvents() {
-  const body = $('#recentEventsBody');
-  const list = state.events.slice(0, 8);
-  if (!list.length) {
-    body.innerHTML = '<tr><td colspan="5" class="empty">暂无事件。提交一个任务后会出现在这里。</td></tr>';
-    return;
-  }
-  body.innerHTML = list.map(event => `
-    <tr>
-      <td class="mono">${escapeHtml(formatTime(eventTime(event)))}</td>
-      <td class="mono">${escapeHtml(event.task_id || '—')}</td>
-      <td>${statusBadge(event.status)}</td>
-      <td class="mono">${escapeHtml(formatDuration(eventMetrics(event).duration_ms))}</td>
-      <td class="mono">${event.error_code ? `<code>${escapeHtml(event.error_code)}</code>` : '—'}</td>
-    </tr>`).join('');
 }
 
 function filteredEvents() {
@@ -523,52 +508,28 @@ function renderEvents() {
   }
   body.innerHTML = list.map(event => {
     const metrics = eventMetrics(event);
-    const vision = metrics.vision_verified;
+    const result = {ATTEMPTED:'已发起',EMPTY:'空夹',REMOVED:'确认移走'}[event.result] || '—';
     return `
       <tr>
         <td class="mono">${escapeHtml(formatTime(eventTime(event)))}</td>
-        <td class="mono">${escapeHtml(event.task_id || '—')}</td>
+        <td>${escapeHtml(event.source_label || "—")}<br><small class="mono">${escapeHtml(event.task_id || '—')}</small></td>
         <td>${statusBadge(event.status)}</td>
-        <td class="mono">${escapeHtml(event.arm_id || '—')}</td>
-        <td>${escapeHtml(classLabel(event.class_id))}</td>
+        <td class="mono">${escapeHtml(event.arm_id || '—')} · ${event.x_mm == null ? '—' : escapeHtml([event.x_mm,event.y_mm].join(', '))}</td>
+        <td>${escapeHtml(classLabel(event.class_id))} ${event.confidence == null ? '' : (100*event.confidence).toFixed(1)+'%'}</td>
         <td class="mono">${escapeHtml(formatDuration(metrics.duration_ms))}</td>
         <td class="mono">${escapeHtml(metrics.retry_count ?? '—')}</td>
-        <td>${vision === true ? '通过' : vision === false ? '未通过' : '—'}</td>
+        <td>${result}</td>
         <td class="mono">${event.error_code ? `<code>${escapeHtml(event.error_code)}</code>` : '—'}</td>
       </tr>`;
   }).join('');
 }
 
-function exceptionTypeOf(event) {
-  if (event.error_code) {
-    return { code: event.error_code, label: ERROR_LABELS[event.error_code] || event.error_code };
-  }
-  if (['REJECTED', 'FAILED', 'SAFE_MODE'].includes(event.status)) {
-    return {
-      code: `STATUS_${event.status}`,
-      label: event.status === 'REJECTED' ? '任务被安全门禁拒绝'
-        : event.status === 'FAILED' ? '任务执行失败'
-          : '系统进入安全模式',
-    };
-  }
-  return null;
-}
-
 function exceptionRows() {
-  return state.events
-    .map(event => {
-      const type = exceptionTypeOf(event);
-      if (!type) return null;
-      return {
-        time: eventTime(event),
-        taskId: event.task_id || '—',
-        type: type.code,
-        typeLabel: type.label,
-        status: event.status,
-        result: STATUS_LABELS[event.status] || event.status || '—',
-      };
-    })
-    .filter(Boolean);
+  return (state.errors || []).map(row => ({
+    taskId: row.task_id || '—', time: row.stamp, type: row.exception_type,
+    status: row.status, typeLabel: row.module+' · '+row.message,
+    result: (row.retried ? '已重试 · ' : '') + ({FAILED:'失败',RECOVERED:'已恢复',OFFLINE:'离线',REJECTED:'已拒绝'}[row.final_result] || row.final_result),
+  }));
 }
 
 function filteredExceptions() {
@@ -590,7 +551,7 @@ function renderExceptions() {
   const taskCount = new Set(all.map(row => row.taskId)).size;
   const latest = all.length ? all[0].time : '';
   $('#exceptionCards').innerHTML = [
-    renderCard({ label: '异常记录', value: String(all.length), hint: '最近 100 条事件中的异常', tone: all.length ? 'tone-danger' : 'tone-success' }),
+    renderCard({ label: '异常记录', value: String(all.length), hint: '当前查询范围内', tone: all.length ? 'tone-danger' : 'tone-success' }),
     renderCard({ label: '涉及任务', value: String(taskCount), hint: '去重后的任务编号数', tone: 'tone-warn' }),
     renderCard({ label: '最近异常', value: latest ? escapeHtml(formatClock(latest)) : '无', hint: latest ? formatTime(latest) : '当前无异常记录', tone: 'tone-purple', small: true }),
   ].join('');
@@ -605,67 +566,10 @@ function renderExceptions() {
       <td class="mono">${escapeHtml(formatTime(row.time))}</td>
       <td class="mono">${escapeHtml(row.taskId)}</td>
       <td class="mono"><code>${escapeHtml(row.type)}</code></td>
-      <td>${statusBadge(row.status)}</td>
+      <td>${row.status ? statusBadge(row.status) : '—'}</td>
       <td>${escapeHtml(row.typeLabel)}</td>
       <td>${escapeHtml(row.result)}</td>
     </tr>`).join('');
-}
-
-function renderStatistics() {
-  const stats = state.stats;
-  const cards = $('#statisticsCards');
-  if (!stats) {
-    cards.innerHTML = '';
-    $('#statisticsRange').textContent = '—';
-    $('#statisticsBars').innerHTML = '<p class="empty">加载中…</p>';
-    $('#classTableBody').innerHTML = '<tr><td colspan="3" class="empty">加载中…</td></tr>';
-    return;
-  }
-  const rate = computeRate(stats.total_tasks, stats.success_count);
-  const failureRate = computeRate(stats.total_tasks, stats.failure_count);
-  cards.innerHTML = [
-    renderCard({ label: '任务总数', value: String(stats.total_tasks), hint: '统计区间内全部任务' }),
-    renderCard({ label: '成功率', value: `${rate}%`, hint: `${stats.success_count} / ${stats.total_tasks}`, tone: 'tone-success' }),
-    renderCard({ label: '失败率', value: `${failureRate}%`, hint: `${stats.failure_count} / ${stats.total_tasks}`, tone: 'tone-danger' }),
-    renderCard({ label: '识别类别数', value: String(Object.keys(stats.by_class || {}).length), hint: '来自 detection_event', tone: 'tone-purple' }),
-  ].join('');
-  $('#statisticsRange').textContent = `${formatTime(stats.from)} → ${formatTime(stats.to)}`;
-  renderClassBars($('#statisticsBars'), stats.by_class || {});
-
-  const entries = Object.entries(stats.by_class || {}).sort((a, b) => b[1] - a[1]);
-  const total = entries.reduce((sum, [, count]) => sum + count, 0);
-  const body = $('#classTableBody');
-  if (!entries.length) {
-    body.innerHTML = '<tr><td colspan="3" class="empty">暂无识别数据。</td></tr>';
-    return;
-  }
-  body.innerHTML = entries.map(([classId, count]) => `
-    <tr>
-      <td>${escapeHtml(classLabel(classId))} <span class="mono">${escapeHtml(classId)}</span></td>
-      <td class="mono">${count}</td>
-      <td class="mono">${total ? ((count / total) * 100).toFixed(1) : '0.0'}%</td>
-    </tr>`).join('');
-}
-
-function renderTaskResult() {
-  const container = $('#taskResult');
-  const task = state.queryTask;
-  if (!task) {
-    container.innerHTML = '<p class="empty">尚未查询任务。</p>';
-    return;
-  }
-  container.innerHTML = `
-    <div class="result-head">
-      <strong>${escapeHtml(task.task_id || '—')}</strong>
-      ${statusBadge(task.status)}
-    </div>
-    <div class="result-grid">
-      <div class="result-item"><span>视觉复核</span><b>${task.vision_verified ? '通过' : '未通过'}</b></div>
-      <div class="result-item"><span>重试次数</span><b>${escapeHtml(task.retry_count ?? '—')}</b></div>
-      <div class="result-item"><span>耗时</span><b>${escapeHtml(formatDuration(task.duration_ms))}</b></div>
-      <div class="result-item"><span>错误码</span><b>${escapeHtml(task.error_code || '无')}</b></div>
-    </div>
-    <pre class="result-json">servo_state = ${escapeHtml(JSON.stringify(task.servo_state ?? {}, null, 2))}</pre>`;
 }
 
 /* ------------------------------ 机械臂控制 ------------------------------ */
@@ -703,7 +607,7 @@ function renderRobot() {
       renderCard({
         label: '代理连接',
         value: offline ? '离线' : '已连接',
-        hint: offline ? '后端无法访问板子 5005 端口' : `robot_agent · ${health.status || 'READY'}`,
+        hint: offline ? '设备离线' : '设备在线',
         tone: offline ? 'tone-danger' : 'tone-success',
         small: true,
       }),
@@ -734,7 +638,7 @@ function renderRobot() {
   const statusHint = $('#robotStatusHint');
   if (statusHint) {
     if (offline) {
-      statusHint.textContent = '未连接机械臂代理，请确认板子上已启动 robot_agent.py';
+      statusHint.textContent = '机械臂未连接';
     } else {
       statusHint.textContent = [
         `状态 ${agent?.status || health.status || '—'}`,
@@ -1083,6 +987,12 @@ function stopGesturePolling() {
 }
 
 /* ------------------------------ 垃圾分拣 ------------------------------ */
+function baseDistance(item) {
+  const xy = item?.xy_mm;
+  return Array.isArray(xy) && xy.length === 2 && xy.every(Number.isFinite)
+    ? Math.hypot(...xy) : Infinity;
+}
+
 function visionDetections(latest) {
   const detection = latest && latest.detection ? latest.detection : null;
   if (!detection) return [];
@@ -1144,7 +1054,7 @@ function drawVisionDetections(detections) {
   if (canvas.width !== image.naturalWidth) canvas.width = image.naturalWidth;
   if (canvas.height !== image.naturalHeight) canvas.height = image.naturalHeight;
   ctx.clearRect(0, 0, canvas.width, canvas.height);
-  const white = state.vision.camera?.white;
+  const white = state.vision.display?.frame || state.vision.camera?.white;
   if (white?.fresh && white.outline?.length) {
     ctx.save();
     ctx.scale(canvas.width / 640, canvas.height / 480);
@@ -1231,17 +1141,16 @@ function drawVisionDetections(detections) {
   });
 }
 
-import { updatePoseReview } from './pose-review.js';
+import { updatePoseReview, whiteDisplay, poseHistory } from './pose-review.js';
+import { resumeProblem } from './sort-resume.js';
+
+import { bindGrip } from './grip.js';
+const renderGrip = bindGrip($('#gripDecision'), $('#visionStopBtn'), $$('[data-grip]'),
+  api.runRobotAction, refreshVision, message => toast(message, 'error'));
 
 function renderVision() {
   const vision = state.vision;
-  const grip = $('#gripDecision');
-  const pendingGrip = vision.robot?.last_sort;
-  if (vision.robot?.busy && pendingGrip?.grip_id && state.view === 'vision') {
-    grip.dataset.token = pendingGrip.grip_id;
-    $('#gripDestination').textContent = `目标料桶为「${pendingGrip.label}」。空夹后若仍有重试次数，将自动重新定位抓取。`;
-    if (!grip.open) grip.showModal();
-  } else if (grip.open) grip.close();
+  renderGrip(state.view === 'vision' && vision.robot?.busy ? vision.robot.last_sort : null);
   const sorting = vision.gestureSort;
   const camera = vision.camera || {};
   const running = Boolean(camera.running);
@@ -1254,7 +1163,6 @@ function renderVision() {
   }
 
   const white = camera.white;
-  updateReview(white);
   const phase = vision.message || camera.error || white?.phase || white?.error
     || (running ? '等待白框内的稳定目标' : '正在切换摄像头，请立即撤手');
   $('#gestureSortStatus').hidden = !sorting;
@@ -1279,24 +1187,19 @@ function renderVision() {
   }
 
   const latest = vision.latest || {};
-  const redPreview = white?.stack?.detection?.source === 'red_battery' && white.stack.layers === 3;
-  const stackTop = white?.fresh && (white.stack?.ready || redPreview) && white.stack?.detection;
+  const shown = vision.display?.frame || white;
+  const redPreview = shown?.stack?.detection?.source === 'red_battery' && shown.stack.layers === 3;
+  const stackTop = shown?.fresh && (shown.stack?.ready || redPreview) && shown.stack?.detection;
   const rawDetection = stackTop || latest.detection || null;
   const detections = stackTop ? [stackTop] : visionDetections(latest);
   const detection = detections.length ? rawDetection : null;
-
-  const modelEl = $('#visionModel');
-  if (modelEl) {
-    modelEl.textContent = white?.model || rawDetection?.model
-      ? `模型 ${white?.model || rawDetection.model}`
-      : '模型 —';
-  }
 
   const countEl = $('#visionCount');
   if (countEl) {
     countEl.hidden = detections.length === 0;
     countEl.textContent = detections.length ? `识别到 ${detections.length} 个目标` : '';
   }
+  vision.overlay = detections;
   drawVisionDetections(detections);
 
   const classEl = $('#visionClass');
@@ -1306,9 +1209,6 @@ function renderVision() {
       : white?.fresh && white.preview ? previewText(white)
       : latest.stale ? '目标已离开' : '无目标';
   }
-  const rawEl = $('#visionRaw');
-  if (rawEl) rawEl.textContent = detection ? `class_id ${detection.class_id}` : 'class_id —';
-
   const confidenceEl = $('#visionConfidence');
   if (confidenceEl) {
     confidenceEl.textContent = detection && typeof detection.confidence === 'number'
@@ -1329,15 +1229,17 @@ function renderVision() {
     listEl.innerHTML = detections.length
       ? detections
         .slice()
-        .sort((a, b) => (Number(b.confidence) || 0) - (Number(a.confidence) || 0))
+        .sort((a, b) => baseDistance(a) - baseDistance(b))
         .map(item => {
           const color = VISION_CLASS_COLORS[item.class_id] || '#868e96';
           const confidence = typeof item.confidence === 'number'
             ? `${(item.confidence * 100).toFixed(1)}%`
             : '—';
+          const mm = baseDistance(item);
+          const distance = Number.isFinite(mm) ? `距底座 ${mm.toFixed(1)} mm · ` : '';
           return `<li><span class="vision-dot" style="background:${color}"></span>`
             + `<span class="vision-list-label">${escapeHtml(classLabel(item.class_id))}</span>`
-            + `<span class="vision-list-conf">${escapeHtml(item.reason || '')} ${confidence}</span></li>`;
+            + `<span class="vision-list-conf">${distance}${escapeHtml(item.reason || '')} ${confidence}</span></li>`;
         })
         .join('')
       : '';
@@ -1345,7 +1247,7 @@ function renderVision() {
 
   const ageEl = $('#visionAge');
   if (ageEl) {
-    ageEl.textContent = typeof latest.age_ms === 'number'
+    ageEl.textContent = vision.display?.held ? '更新中 · 上帧预览' : typeof latest.age_ms === 'number'
       ? `${(latest.age_ms / 1000).toFixed(1)} s 前更新`
       : '暂无识别结果';
   }
@@ -1362,49 +1264,38 @@ function renderVision() {
     white.outline?.length && white.stack?.steady && review?.bad >= 5 &&
     white.pose?.ok === false && white.pose.error_px <= 31 && state.autoRefresh);
   const enabled = idle && (!poseBlocked || canReturn) && white?.fresh && !white.error;
-  const stack = white?.fresh ? white.stack : null;
+  const stack = shown?.fresh ? shown.stack : null;
   const layers = Number.isInteger(stack?.layers) ? stack.layers : null;
-  $('#stackLayers').textContent = '堆叠识别 · ' + (layers ? layers + ' 层' : '待确认');
+  const flatGroup = layers === 1 && !stack.blocked && !stack.ready && detections.length > 1;
+  $('#stackLayers').textContent = flatGroup ? '多块平铺 · 单层'
+    : '堆叠识别 · ' + (layers ? layers + ' 层' : '待确认');
   $('#stackDetail').textContent = robot?.action === 'white_stack'
     ? (white?.phase || '逐层分拣中')
-    : stack?.ready ? '顶层 · ' + classLabel(stack.top) + (stack.detection?.source === 'apple_icon' ? '（苹果核图案匹配）' : '') + '，从上往下分拣'
+    : flatGroup ? ''
+    : stack?.ready ? '顶层 · ' + classLabel(stack.top)
     : stack?.blocked && !layers ? stack.reason || '等待确认堆叠高度'
     : stack && !layers ? stack.reason || '正在寻找积木接缝，请保持积木叠齐、静止'
     : stack?.reason || (running || sorting ? '等待板端层数识别' : '开启相机后识别 1–4 层');
-  if (stack?.preview_xy && !stack.ready && !white.moving) {
-    const [x, y] = stack.preview_xy;
-    const error = stack.preview_error;
-    $('#stackDetail').textContent += ` · 估计底座 X ${x} / Y ${y} mm`
-      + (Number.isFinite(error) ? ` · 接缝偏差 ${error} px` : '');
-  }
   $('#stackSort').disabled = !(enabled && stack?.ready && state.autoRefresh);
   const sortingStack = robot?.action === 'white_stack';
   $('#stackSort').textContent = sortingStack ? '自动分拣中' : '开启自动逐层分拣';
-  $('#stackGuide').textContent = sorting
-    ? '剪刀手模式支持平铺积木或一堆叠齐的积木。每次返回观察位后重新识别。'
-    : sortingStack
-    ? '每次回到观察位后，确认原堆减少一层再继续。运行中请勿伸手，需终止时点「停止当前动作」。'
-    : '一次开启，自动适应 1–4 层。请保持自动刷新，人员离开机械臂活动范围。';
-  const canPlan = white?.reachable || ['相邻积木过近','超出关节可达范围'].includes(white?.reason);
-  const singleFallback = layers === 1 && stack.steady && !stack.ready && !stack.blocked
-    && white.reachable && !white.error && white.detections?.length === 1;
-  if (singleFallback && enabled) {
-    $('#stackGuide').textContent = '当前仅有一块可达积木。请核对类别和位置，可点击「分拣一次」重新定位抓取。';
-  }
-  if (idle && poseBlocked) {
+  $('#stackGuide').textContent = sorting || sortingStack
+    ? '运行中请勿伸手。'
+    : !state.autoRefresh ? '逐层分拣需开启自动刷新。' : '';
+  if (vision.display?.held) {
+    $('#stackGuide').textContent = '正在获取新画面，上一帧仅供预览。';
+  } else if (idle && poseBlocked) {
     const pose = white.pose;
     const offset = Number.isFinite(pose?.error_px) ? `白框偏移 ${pose.error_px} 像素，上限 ${pose.limit_px} 像素。` : '';
     const persistent = review?.bad >= 5;
     const status = canReturn ? '启动分拣时自动回位' : persistent ? '白框持续偏移' : '复核观察位 ' + (review?.good || 0) + '/3';
     if (hint) hint.textContent = status;
-    $('#stackGuide').textContent = offset + (canReturn ? '启动分拣后先自动回位，重新定位通过后才抓取。' : persistent
-      ? '黄色虚线为标定参考，青线为当前白框。请检查底座、相机和地图是否移位，恢复后仅复核画面。'
-      : '连续 3 个新画面通过后自动恢复可用按钮，不会自动抓取。');
+    $('#stackGuide').textContent = offset + (persistent && !canReturn ? '请检查相机和底座位置。' : '');
   }
-  $('#whiteOnce').disabled = !(enabled && white.fresh && canPlan && white.outline?.length && !stack?.blocked && !(layers > 1));
+  $('#whiteOnce').disabled = !(idle && ready);
   const autoBtn = $('#visionAutoSortBtn');
   autoBtn.hidden = sorting;
-  autoBtn.disabled = !auto.running && !(enabled && white.fresh && white.outline?.length && state.autoRefresh && !stack?.blocked && !(layers > 1));
+  autoBtn.disabled = !auto.running && !(idle && ready && state.autoRefresh);
   autoBtn.textContent = auto.running ? '关闭连续分拣' : '连续分拣';
   autoBtn.className = auto.running ? 'btn danger' : 'btn';
   const target = $('#whiteTarget');
@@ -1418,14 +1309,17 @@ function renderVision() {
     target.classList.remove('blocked');
   }
   const last = robot?.last_sort;
-  if (idle && poseBlocked) {
+  if (vision.display?.held) {
+    target.textContent = '正在更新坐标，等待新帧复核';
+    target.classList.remove('blocked');
+  } else if (idle && poseBlocked) {
     target.textContent = white.error || (Number.isFinite(white.pose?.error_px)
-      ? `暂不可抓取 · 白框偏移 ${white.pose.error_px} 像素，需连续 3 帧不超过 ${white.pose.limit_px} 像素`
+      ? `观察位复核 ${review?.good || 0}/3 · 白框偏移 ${white.pose.error_px} 像素，上限 ${white.pose.limit_px} 像素。分拣时先复核，通过后才下探`
       : '暂不可抓取 · 等待新的白框定位画面');
     target.classList.add('blocked');
     if (canReturn) target.textContent = '需要自动回位 · 确认分拣后回位并重新识别，复核失败将停止';
-  } else if (enabled && white.forward_mm && white.reachable) {
-    target.textContent += ` · 远端补偿 ${white.forward_mm} mm`;
+  } else if (enabled && Number.isFinite(white.forward_mm) && white.reachable) {
+    target.textContent += ` · 远端已重新规划，前伸 ${white.forward_mm} mm，抓空后自动复核`;
   }
   const decision = $('#pickDecision');
   const ask = !robot?.busy && last?.confirm_id && last.confirm_id !== vision.dismissedPick;
@@ -1433,21 +1327,16 @@ function renderVision() {
   if (ask) {
     $('#pickReason').textContent = last.error + (singleFallback && last.resume === 'white_stack'
       ? ' 当前为单层，请结束本次任务后选择「分拣一次」。' : '');
-    const resumeReady = last.resume === 'white_stack' ? stack?.ready && stack?.steady
-      : last.resume === 'white_auto' ? (stack?.ready || (canPlan && !stack?.blocked && !(layers > 1)))
-      : last.resume === 'white_once' && canPlan && !stack?.blocked && !(layers > 1);
-    $('#pickContinue').disabled = !(enabled && resumeReady && white.fresh && white.outline?.length && !white.error && (state.autoRefresh || last.resume === 'white_once'));
+    $('#pickContinue').disabled = auto.pending;
+    $('#pickContinue').dataset.confirmId = last.confirm_id;
     $('#pickContinue').textContent = {white_once:'再分拣一次',white_auto:'继续连续分拣',white_stack:'继续逐层分拣'}[last.resume] || '继续分拣';
     if (state.view === 'vision' && !decision.open) decision.showModal();
   }
   $('#visionSortHint').textContent = sorting
     ? '白框清空后仍会等待目标。需要调整积木时，请先停止分拣并确认机械臂完全静止。'
-    : auto.status || (robot?.busy
-    ? `${white?.phase || '机械臂执行中'} · 已复核移走 ${robot.auto_cycles || 0} 件`
-    : enabled && !poseBlocked && last?.error?.includes('观察位复核失败') ? '当前观察位已通过复核，请确认目标后手动启动分拣。'
-    : last?.error || (last?.removed ? `原位已清空 · ${classLabel(last.class_id)}，请核对是否入筐。`
+    : robot?.busy ? `${white?.phase || '机械臂执行中'} · 已复核移走 ${robot.auto_cycles || 0} 件`
+    : auto.status || (poseHistory(last?.error, enabled && !poseBlocked) || (last?.removed ? `原位已清空 · ${classLabel(last.class_id)}，请核对是否入筐。`
     : '确认人员已离开活动范围、料筐就位后再分拣。'));
-  renderDatasetCapture();
 }
 
 async function refreshVision() {
@@ -1465,13 +1354,17 @@ async function refreshVision() {
     if (data) {
       vision.camera = data.camera || null;
       const white = data.camera?.white;
-      vision.poseReview = updatePoseReview(vision.poseReview, white, performance.now());
+      const now = performance.now();
+      vision.display = whiteDisplay(vision.display, white, now,
+        robot && vision.camera?.running && vision.camera.camera === 'READY' && !vision.camera.error);
+      // A poll between inferences neither confirms nor invalidates a pose.
+      // Only a new, fresh board frame may advance the counter.
+      if (!vision.display?.held) vision.poseReview = updatePoseReview(vision.poseReview, white, now);
+      const frame = vision.display?.frame;
       vision.latest = white ? {
-        detection: white.fresh && white.detections?.length ? white : null,
+        detection: frame?.detections?.length ? frame : null,
         age_ms: white.age_ms, stale: false,
       } : stabilizeVision(vision, data.latest, performance.now());
-      const detector = $('#visionDetector');
-      if (detector) detector.textContent = white ? (white.fresh ? '板端 YOLO' : '') : data.detector ? '物品识别 v3 · ' + data.detector : '';
       vision.stale = Boolean(data.latest && data.latest.stale);
     }
     vision.robot = robot;
@@ -1487,6 +1380,7 @@ async function refreshVision() {
   } catch (error) {
     vision.camera = null;
     vision.poseReview = null;
+    vision.display = null;
     vision.latest = null;
     vision.robot = null;
     vision.autoSort.running = false;
@@ -1510,15 +1404,20 @@ async function runWhiteAction(action) {
   const message = action === 'white_stack'
     ? '开启后将按最新层数自动抓取，无需再次确认。请确认使用 29 mm 积木、料筐就位、人员已离开活动范围。运行中请勿伸手。'
     : `${label}会让机械臂移动。请确认活动范围内无人、无障碍物，料筐已就位。`;
-  const retryNotice = ' 必要时会先自动回到观察位并重新识别。请确认夹爪空置。回位时肩关节可能自动微调一次（1°）。' +
+  const retryNotice = ' 必要时会先自动回到观察位并重新识别。请确认夹爪空置。回位时肩关节可能分步微调，每次 1°，最多两次。' +
     (action === 'white_auto' ? ' 连续分拣中若白框轻微偏移，每轮最多额外回位一次，期间请勿伸手。' : '') +
     (action === 'white_view' ? '' : ' 目标仍在原位时会自动重试一次，期间请勿伸手。');
   if (!window.confirm(message + retryNotice)) return;
+  const previousPrompt = vision.robot?.last_sort?.confirm_id;
   auto.pending = true;
   auto.status = '';
   renderVision();
   try {
     await api.runRobotAction(action);
+    if (previousPrompt && previousPrompt === vision.robot?.last_sort?.confirm_id) {
+      vision.dismissedPick = previousPrompt;
+      $('#pickDecision').close();
+    }
     toast(`已提交${label}`);
   } catch (error) {
     auto.status = error.message;
@@ -1539,13 +1438,12 @@ async function loadVisionFrame() {
     if (!response.ok) throw new Error(`画面获取失败（HTTP ${response.status}）`);
     const blob = await response.blob();
     if (!blob?.size || state.view !== 'vision' || (vision.gestureSort && !vision.camera?.running)) return;
-    vision.frameBlob = blob;
     const url = URL.createObjectURL(blob);
     const previous = vision.frameUrl;
     vision.frameUrl = url;
     const image = $('#visionPreview');
     if (image) {
-      image.onload = () => drawVisionDetections(visionDetections(state.vision.latest));
+      image.onload = () => drawVisionDetections(vision.overlay);
       image.src = url;
       image.hidden = false;
     }
@@ -1560,6 +1458,8 @@ async function loadVisionFrame() {
 }
 
 function clearVisionFrame() {
+  state.vision.display = null;
+  state.vision.overlay = [];
   state.vision.tracks = [];
   state.vision.latest = null;
   const vision = state.vision;
@@ -1567,7 +1467,6 @@ function clearVisionFrame() {
     URL.revokeObjectURL(vision.frameUrl);
     vision.frameUrl = '';
   }
-  vision.frameBlob = null;
   const image = $('#visionPreview');
   if (image) {
     image.removeAttribute('src');
@@ -1617,146 +1516,6 @@ function stopVisionPolling() {
     clearInterval(vision.frameTimer);
     vision.frameTimer = null;
   }
-}
-
-function renderDatasetCapture() {
-  const capture = state.datasetCapture;
-  const expectedClass = $('#datasetExpectedClass');
-  if (expectedClass) expectedClass.disabled = capture.type === 'negative' || capture.inFlight;
-  const status = $('#datasetCaptureStatus');
-  if (status) {
-    status.textContent = capture.inFlight
-      ? '正在准备下载…'
-      : capture.type === 'negative'
-        ? '将下载纯地图背景 JPG 与空 LabelMe JSON。'
-        : '将下载 JPG 与待标注 JSON；之后需框住完整方块。';
-  }
-  const button = $('#datasetCaptureBtn');
-  if (button) {
-    button.disabled = capture.inFlight || !state.vision.frameBlob;
-    button.textContent = capture.inFlight ? '采集中…' : capture.type === 'negative' ? '采集负样本' : '采集正样本';
-  }
-}
-
-function safeCaptureSession(value) {
-  const normalized = value.trim();
-  if (!/^[A-Za-z0-9_-]{3,64}$/.test(normalized)) {
-    throw new Error('会话名只能使用英文、数字、连字符和下划线（3–64 位）');
-  }
-  return normalized;
-}
-
-function downloadBlob(blob, filename) {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  link.style.display = 'none';
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
-
-async function imageDimensions(blob) {
-  if ('createImageBitmap' in window) {
-    const bitmap = await createImageBitmap(blob);
-    const dimensions = { width: bitmap.width, height: bitmap.height };
-    bitmap.close();
-    return dimensions;
-  }
-  const url = URL.createObjectURL(blob);
-  try {
-    const image = new Image();
-    await new Promise((resolve, reject) => {
-      image.onload = resolve;
-      image.onerror = () => reject(new Error('无法读取摄像头图片尺寸'));
-      image.src = url;
-    });
-    return { width: image.naturalWidth, height: image.naturalHeight };
-  } finally {
-    URL.revokeObjectURL(url);
-  }
-}
-
-function nextCaptureIndex(session, type, expectedClass) {
-  const key = `robotarm.datasetCapture.${session}.${type}.${expectedClass}`;
-  const current = Number.parseInt(localStorage.getItem(key) || '0', 10) || 0;
-  const next = current + 1;
-  localStorage.setItem(key, String(next));
-  return next;
-}
-
-async function captureDatasetSample() {
-  const capture = state.datasetCapture;
-  if (capture.inFlight) return;
-  capture.inFlight = true;
-  renderDatasetCapture();
-  try {
-    const session = safeCaptureSession(capture.session);
-    const response = await fetch(api.visionFrameUrl(), { cache: 'no-store' });
-    if (response.status === 204) throw new Error('摄像头暂无画面，请先开启摄像头');
-    if (!response.ok) throw new Error(`画面获取失败（HTTP ${response.status}）`);
-    const imageBlob = await response.blob();
-    if (!imageBlob.size) throw new Error('摄像头返回了空图片');
-    const { width, height } = await imageDimensions(imageBlob);
-    const expectedClass = capture.type === 'negative' ? 'background' : capture.expectedClass;
-    const index = nextCaptureIndex(session, capture.type, expectedClass);
-    const stem = `${session}_${capture.type}_${expectedClass}_${String(index).padStart(4, '0')}`;
-    const imageName = `${stem}.jpg`;
-    const annotation = {
-      version: '5.0.1',
-      flags: {
-        capture_type: capture.type,
-        review_status: capture.type === 'negative'
-          ? 'pending_background_review'
-          : 'pending_complete_block_annotation',
-        expected_class: expectedClass,
-        capture_source: 'vision-dashboard',
-      },
-      shapes: [],
-      imagePath: imageName,
-      imageData: null,
-      imageHeight: height,
-      imageWidth: width,
-    };
-    downloadBlob(imageBlob, imageName);
-    downloadBlob(
-      new Blob([JSON.stringify(annotation, null, 2)], { type: 'application/json' }),
-      `${stem}.json`,
-    );
-    toast(`已下载 ${imageName} 与同名 JSON；浏览器首次使用时请允许多文件下载`, 'success');
-  } catch (error) {
-    toast(`采集失败：${error.message}`, 'error');
-  } finally {
-    capture.inFlight = false;
-    renderDatasetCapture();
-  }
-}
-
-function bindDatasetCaptureControls() {
-  const type = $('#datasetCaptureType');
-  if (type) {
-    type.addEventListener('change', () => {
-      state.datasetCapture.type = type.value;
-      renderDatasetCapture();
-    });
-  }
-  const expectedClass = $('#datasetExpectedClass');
-  if (expectedClass) {
-    expectedClass.addEventListener('change', () => {
-      state.datasetCapture.expectedClass = expectedClass.value;
-    });
-  }
-  const session = $('#datasetSession');
-  if (session) {
-    session.value = state.datasetCapture.session;
-    session.addEventListener('input', () => {
-      state.datasetCapture.session = session.value;
-    });
-  }
-  const button = $('#datasetCaptureBtn');
-  if (button) button.addEventListener('click', captureDatasetSample);
 }
 
 /* ------------------------------ 语音识别 ------------------------------ */
@@ -1838,7 +1597,7 @@ function renderVoice() {
   const placeholder = $('#voicePlaceholder');
   if (placeholder) {
     let message = '尚未开始识别。';
-    if (!data) message = '语音服务未连接，请确认机械臂 5020 端口已启动。';
+    if (!data) message = '语音服务未连接。';
     else if (stateName === 'starting') message = '正在加载语音模型（约 6 秒）…';
     else if (stateName === 'listening') {
       message = muted
@@ -1956,7 +1715,7 @@ function bindVisionControls() {
           clearVisionFrame();
           toast('已关闭摄像头');
         } else {
-          if (!window.confirm('开启摄像头会移动机械臂回到观察位，并可能自动微调 1°。请确认夹爪空置、运动范围已清空。')) return;
+          if (!window.confirm('开启摄像头会移动机械臂回到观察位，肩关节可能分步微调，每次 1°，最多两次。请确认夹爪空置、运动范围已清空。')) return;
           await api.visionCameraStart();
           toast('摄像头就绪后机械臂将自动回位，请远离活动范围');
         }
@@ -1994,26 +1753,6 @@ function bindVisionControls() {
     $('#stackSort').addEventListener('click', () => runWhiteAction('white_stack'));
   }
 
-  const gripDialog = $('#gripDecision');
-  $('#gripStop').addEventListener('click', () => $('#visionStopBtn').click());
-  gripDialog.addEventListener('cancel', event => {
-    event.preventDefault();
-    $('#gripStop').click();
-  });
-  const choices = $$('[data-grip]');
-  choices.forEach(button => button.addEventListener('click', async () => {
-    const token = gripDialog.dataset.token;
-    if (!gripDialog.open || token !== state.vision.robot?.last_sort?.grip_id) return;
-    choices.forEach(b => b.disabled = true);
-    try {
-      await api.runRobotAction(`grip_${button.dataset.grip}_${token}`);
-    } catch (error) {
-      toast(error.message, 'error');
-    } finally {
-      await refreshVision();
-      choices.forEach(b => b.disabled = false);
-    }
-  }));
   $('#pickDecision').addEventListener('cancel', event => {
     event.preventDefault();
     $('#pickEnd').click();
@@ -2024,9 +1763,9 @@ function bindVisionControls() {
   });
   $('#pickContinue').addEventListener('click', () => {
     const last = state.vision.robot?.last_sort;
-    if (last?.confirm_id && ['white_auto','white_once','white_stack'].includes(last.resume)) {
-      runWhiteAction(last.resume);
-    }
+    const problem = resumeProblem(state.vision, $('#pickContinue').dataset.confirmId, state.autoRefresh);
+    if (problem) return window.alert(problem);
+    runWhiteAction(last.resume);
   });
   const stopBtn = $('#visionStopBtn');
   if (stopBtn) {
@@ -2051,13 +1790,16 @@ function bindVisionControls() {
 function renderAll() {
   renderConnection();
   renderHealth();
-  renderStats();
-  renderRecentEvents();
-  renderEvents();
-  renderExceptions();
-  renderStatistics();
-  renderTaskResult();
-  renderRobot();
+  if (state.view === 'overview') {
+    renderStats();
+    renderDaily();
+  } else if (state.view === 'logs') {
+    if (state.log === 'events') return renderEvents();
+    if (state.log === 'exceptions') return renderExceptions();
+    $('#latestSamples').innerHTML = (state.live?.latest || []).map(row =>
+      `<span>${escapeHtml(formatTime(row.stamp))} · <b>${escapeHtml(classLabel(row.class_id))}</b> ${row.confidence == null ? '—' : (100*row.confidence).toFixed(1)+'%'} · 中心 ${escapeHtml(row.center_px || '—')} px</span>`
+    ).join('') || '暂无识别记录';
+  } else if (state.view === 'robot') renderRobot();
 }
 
 /* ------------------------------ 提示 ------------------------------ */
@@ -2082,17 +1824,24 @@ function setFormMessage(element, message, type = '') {
 
 /* ------------------------------ 刷新循环 ------------------------------ */
 async function refresh(manual = false) {
-  if (state.inFlight) return;
+  if (state.inFlight) {
+    if (manual) state.refreshPending = true;
+    return;
+  }
+  const requestedView = state.view;
   state.inFlight = true;
   try {
-    const [health, stats, events] = await Promise.all([
+    const [health, stats, live, errors] = await Promise.all([
       api.getHealth(),
       api.getSummary(),
-      api.listEvents(MAX_EVENTS),
+      api.dashboard(),
+      state.view === 'logs' && state.log === 'exceptions' ? api.errors() : state.errors,
     ]);
     state.health = health;
     state.stats = stats;
-    state.events = Array.isArray(events) ? events : [];
+    state.live = live;
+    state.errors = errors;
+    state.events = live.events.map(e => ({...e, timestamps: {created_at:e.stamp}, metrics:e}));
     state.online = true;
     $('#updatedAt').textContent = `更新于 ${formatClock(new Date().toISOString())}`;
     renderAll();
@@ -2102,15 +1851,23 @@ async function refresh(manual = false) {
   } catch (error) {
     state.online = false;
     renderConnection();
+    renderHealth();
     if (manual) toast(error.message || '刷新失败', 'error');
   } finally {
     state.inFlight = false;
+    if (state.refreshPending || state.view !== requestedView) {
+      state.refreshPending = false;
+      refresh(false);
+    }
   }
 }
 
 function startPolling() {
   setInterval(() => {
     if (!state.autoRefresh || document.hidden) return;
+    if (!['overview','logs'].includes(state.view) &&
+        Date.now() - (state.lastBasicPoll || 0) < 2000) return;
+    state.lastBasicPoll = Date.now();
     refresh(false);
   }, POLL_INTERVAL);
 }
@@ -2119,10 +1876,10 @@ function startPolling() {
 function switchView(view) {
   if (!VIEW_META[view]) return;
   state.view = view;
+  refresh(false);
   $$('.nav-item').forEach(item => item.classList.toggle('active', item.dataset.view === view));
   $$('.view').forEach(panel => panel.classList.toggle('active', panel.id === `view-${view}`));
   $('#pageTitle').textContent = VIEW_META[view].title;
-  $('#pageSubtitle').textContent = VIEW_META[view].subtitle;
   if (view === 'robot') {
     renderRobot();
     loadRobotActions();
@@ -2150,14 +1907,20 @@ function switchView(view) {
 
 /* ------------------------------ 交互绑定 ------------------------------ */
 function bindNavigation() {
+  $$('[data-log]').forEach(button => {
+    button.addEventListener('click', () => {
+      if (button.dataset.log === state.log) return;
+      state.log = button.dataset.log;
+      $$('[data-log]').forEach(item => {
+        const selected = item === button;
+        item.setAttribute('aria-pressed', String(selected));
+        document.getElementById(item.getAttribute('aria-controls')).hidden = !selected;
+      });
+      refresh(true);
+    });
+  });
   $$('.nav-item').forEach(item => {
     item.addEventListener('click', () => switchView(item.dataset.view));
-  });
-  $$('[data-goto-capture]').forEach(item => {
-    item.addEventListener('click', () => {
-      switchView('vision');
-      requestAnimationFrame(() => $('#datasetCapturePanel')?.scrollIntoView({ behavior: 'smooth', block: 'start' }));
-    });
   });
   $$('[data-goto]').forEach(item => {
     item.addEventListener('click', () => switchView(item.dataset.goto));
@@ -2165,6 +1928,7 @@ function bindNavigation() {
 }
 
 function bindRefresh() {
+  $('#reportClass').addEventListener('change', renderDaily);
   $('#refreshBtn').addEventListener('click', () => refresh(true));
   $('#autoRefresh').addEventListener('change', event => {
     state.autoRefresh = event.target.checked;
@@ -2198,14 +1962,14 @@ function bindEventFilters() {
       status: statusSelect.value,
       limit: Number(limitSelect.value) || 20,
     };
-    renderEvents();
+    refresh(true);
   });
   $('#eventReset').addEventListener('click', () => {
     taskInput.value = '';
     statusSelect.value = '';
     limitSelect.value = '20';
     state.eventFilter = { taskId: '', status: '', limit: 20 };
-    renderEvents();
+    refresh(true);
   });
   [taskInput, statusSelect, limitSelect].forEach(control => {
     control.addEventListener('keydown', event => {
@@ -2220,88 +1984,22 @@ function bindExceptionFilters() {
   const limitSelect = $('#exceptionLimit');
   $('#exceptionApply').addEventListener('click', () => {
     state.exceptionFilter = {
-      keyword: keywordInput.value,
+      keyword: keywordInput.value, day: $('#exceptionDay').value,
       type: typeSelect.value,
       limit: Number(limitSelect.value) || 50,
     };
-    renderExceptions();
+    refresh(true);
   });
   $('#exceptionReset').addEventListener('click', () => {
     keywordInput.value = '';
+    $('#exceptionDay').value = '';
     typeSelect.value = '';
     limitSelect.value = '50';
     state.exceptionFilter = { keyword: '', type: '', limit: 50 };
-    renderExceptions();
+    refresh(true);
   });
   keywordInput.addEventListener('keydown', event => {
     if (event.key === 'Enter') $('#exceptionApply').click();
-  });
-}
-
-function bindCreateTask() {
-  const form = $('#createTaskForm');
-  const taskIdInput = $('#createTaskId');
-  const message = $('#createTaskMsg');
-  const button = $('#createTaskBtn');
-
-  const nextTaskId = () => `task-${Date.now()}`;
-  taskIdInput.value = nextTaskId();
-  $('#randomTaskBtn').addEventListener('click', () => {
-    taskIdInput.value = nextTaskId();
-    setFormMessage(message, '');
-  });
-
-  form.addEventListener('submit', async event => {
-    event.preventDefault();
-    const data = new FormData(form);
-    const taskId = String(data.get('task_id') || '').trim();
-    const calibrationId = String(data.get('calibration_id') || '').trim();
-    const numbers = ['x_mm', 'y_mm', 'z_mm', 'timeout_ms'].map(key => Number(data.get(key)));
-    if (!taskId) {
-      setFormMessage(message, '请填写任务编号。', 'error');
-      return;
-    }
-    if (!calibrationId) {
-      setFormMessage(message, '请填写标定编号。', 'error');
-      return;
-    }
-    if (numbers.some(value => !Number.isFinite(value))) {
-      setFormMessage(message, '坐标与超时时间必须是有效数字。', 'error');
-      return;
-    }
-    const payload = {
-      task_id: taskId,
-      arm_id: data.get('arm_id'),
-      target_pose: {
-        task_id: taskId,
-        x_mm: numbers[0],
-        y_mm: numbers[1],
-        z_mm: numbers[2],
-        calibration_id: calibrationId,
-        workspace_ok: data.get('workspace_ok') === 'on',
-      },
-      bin_id: data.get('bin_id'),
-      timeout_ms: numbers[3],
-    };
-
-    button.disabled = true;
-    setFormMessage(message, '提交中…');
-    try {
-      const result = await api.createTask(payload);
-      const duplicated = Boolean(result && result.idempotent);
-      setFormMessage(message, duplicated ? '任务已存在，返回已有任务状态。' : '任务已受理。', 'ok');
-      toast(duplicated ? `任务 ${taskId} 已存在，返回已有状态` : `任务 ${taskId} 已受理`, duplicated ? 'info' : 'success');
-      $('#queryTaskId').value = taskId;
-      taskIdInput.value = nextTaskId();
-      await refresh(false);
-    } catch (error) {
-      const detail = error.code ? `${error.code}：${error.message}` : error.message;
-      setFormMessage(message, detail || '提交失败', 'error');
-      toast(detail || '提交失败', 'error');
-      await refresh(false);
-    } finally {
-      button.disabled = false;
-    }
   });
 }
 
@@ -2330,34 +2028,6 @@ function bindSafety() {
     } finally {
       button.disabled = false;
     }
-  });
-}
-
-function bindTaskQuery() {
-  const input = $('#queryTaskId');
-  const button = $('#queryTaskBtn');
-  const lookup = async () => {
-    const taskId = input.value.trim();
-    if (!taskId) {
-      toast('请输入任务编号', 'error');
-      return;
-    }
-    button.disabled = true;
-    try {
-      const task = await api.getTask(taskId);
-      state.queryTask = task;
-      renderTaskResult();
-    } catch (error) {
-      state.queryTask = null;
-      renderTaskResult();
-      toast(error.code ? `${error.code}：${error.message}` : error.message, 'error');
-    } finally {
-      button.disabled = false;
-    }
-  };
-  button.addEventListener('click', lookup);
-  input.addEventListener('keydown', event => {
-    if (event.key === 'Enter') lookup();
   });
 }
 
@@ -2485,27 +2155,24 @@ function bindGestureControls() {
   });
 }
 
-function init() {
-  $('#apiBaseLabel').textContent = API_BASE;
+async function init() {
   bindNavigation();
   bindRefresh();
   bindEventFilters();
   bindExceptionFilters();
-  bindCreateTask();
   bindSafety();
-  bindTaskQuery();
   bindRobotControls();
   bindGestureControls();
   bindVisionControls();
-  bindDatasetCaptureControls();
   bindVoiceControls();
   renderAll();
   renderGesture();
   renderVision();
   renderVoice();
+  await loadSimulatedDays();
   refresh(true);
   startPolling();
 }
 
 init();
-import { updateReview, previewText } from './review.js';
+import { previewText } from './review.js';

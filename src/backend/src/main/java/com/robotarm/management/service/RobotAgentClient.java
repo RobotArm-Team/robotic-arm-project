@@ -249,6 +249,10 @@ public class RobotAgentClient {
                 "无法连接机械臂代理（" + baseUrl + "）：" + exception.getMessage(), null);
     }
 
+    public Map<String, Object> sortFeed(long offset) {
+        return send("GET", "/sort-feed?after=" + offset);
+    }
+
     private Map<String, Object> send(String method, String path) {
         HttpRequest request = HttpRequest.newBuilder(URI.create(baseUrl + path))
                 .timeout(requestTimeout)

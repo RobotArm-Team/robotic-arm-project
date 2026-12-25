@@ -45,8 +45,9 @@ def confirmed_view(data, history):
             if item.get('reason') in (None, '置信度不足'):
                 display['reason'] = '边缘类别待确认，仅预览'
         confirmed.append(display)
-    # 多块积木按离底座由近到远排序，先夹近处再夹远处；不可达的排最后。
-    confirmed.sort(key=lambda item: (not item['reachable'], math.hypot(*item['xy_mm'])))
+    # 预览和连续分拣都按底座距离排列，包括正在等待间距复核的目标。
+    from .guards import priority
+    confirmed.sort(key=lambda item: priority(item,data['detections'],None))
     history[:] = (history + [candidates])[-2:]
     view = {key: data[key] for key in ('stack', 'frame_id', 'model', 'outline', 'unreachable',
                                         'inference_ms', 'error') if key in data}
@@ -227,6 +228,9 @@ class Workspace:
                 raise ValueError('夹爪角度反馈异常，已停止后续动作')
 
     def flat_path(self, item):
+        if item.get('edge_grip'):
+            from .sort_recovery import edge_path
+            return edge_path(*item['xy_mm'], self.cfg)
         # 抓取点整体沿底座→目标方向外移，补偿实机偏短（靠近底座）的系统误差。
         px, py = item['xy_mm']
         fwd = self.cfg.get('grasp_forward_mm', 0) - item.get('near_offset_mm', 0)
@@ -282,6 +286,11 @@ class Workspace:
         high = [path['pick'][0],80,60,50,90]
         self.move(ctrl,high,1450)
         self.move(ctrl,path['above'],1450)
+        if "." in __package__:
+            from ..sort_feed import target_log
+        else:
+            from sort_feed import target_log
+        target_log(self.agent.log, item, current)
         self.agent.log('白区抓取 xy=%s 目标=%s' % (item['xy_mm'], path['pick']))
         diagonal = bool(stack_path or item.get("near_offset_mm")) or corner_weight(*item['xy_mm'], self.cfg) > .4
         # Only the calibrated far-right trajectory has a validated lift waypoint.
@@ -319,10 +328,9 @@ class Workspace:
         self.moving = False
 
     def check_view(self, ctrl):
-        from .guards import LIMIT
-        from .geometry import find_mat, rectify
+        from .guards import alignment
+        from .geometry import find_mat
         self.phase = '核对白区观察位'
-        reference = rectify(self.cfg.get('return_view_px',self.cfg['empty_view_px']))
         previous = None
         last = (self.agent._vision_health() or {}).get('frame_count')
         reason = '未收到连续新帧'
@@ -341,9 +349,10 @@ class Workspace:
             if im is None:
                 raise ValueError('观察位取帧失败')
             try:
-                corners = find_mat(im,self.cfg).corners
-                delta = np.linalg.norm(corners-reference,axis=1).max()
-                if delta > LIMIT:
+                corners = find_mat(im,self.cfg,diagnose_drift=True).corners
+                pose = alignment(corners,self.cfg)
+                delta = pose['error_px']
+                if not pose['ok']:
                     raise ValueError('白框偏离观察位 %.1f 像素' % delta)
                 if previous is not None and np.linalg.norm(corners-previous,axis=1).max() < 6:
                     self.agent.log('观察位连续两帧通过，最大角点偏差 %.1f px' % delta)
@@ -363,21 +372,21 @@ class Workspace:
             # Approach the calibrated view from below to take up shoulder backlash.
             self.move(ctrl,self.cfg['settled_observe'],900)
             if self.cfg.get('empty_view_px') and not self.agent.DRY_RUN:
-                ctrl._wait(.25)
-                reason = self.check_view(ctrl)
-                if (reason and reason.startswith('白框偏离观察位') and
-                        ctrl.current in ('white_once','white_auto','white_stack','white_view')):
-                    from .auto_align import correct_return
-                    return correct_return(self, ctrl)
-                if reason:
+                for attempt in range(2):
+                    ctrl._wait(.25)
+                    reason = self.check_view(ctrl)
+                    if not reason:
+                        return
+                    if (reason.startswith('白框偏离观察位') and
+                            ctrl.current in ('white_once','white_auto','white_stack','white_view')):
+                        from .auto_align import correct_return
+                        return correct_return(self, ctrl)
+                    if attempt:
+                        raise ValueError('观察位复核失败，停止取件：'+reason)
                     self.agent.log('观察位首次复核失败，重新靠位一次 '+reason)
                     self.phase = '重新对准白区观察位'
                     self.move(ctrl,self.cfg['observe'],900)
                     self.move(ctrl,self.cfg['settled_observe'],900)
-                    ctrl._wait(.25)
-                    reason = self.check_view(ctrl)
-                    if reason:
-                        raise ValueError('观察位复核失败，停止取件：'+reason)
 
     def run(self, ctrl, name):
         self.align_started = time.monotonic()

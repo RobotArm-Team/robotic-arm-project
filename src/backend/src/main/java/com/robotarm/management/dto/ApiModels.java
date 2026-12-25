@@ -43,7 +43,7 @@ public final class ApiModels {
             boolean visionVerified,
             int retryCount,
             String errorCode,
-            double durationMs) {
+            Double durationMs) {
     }
 
     public record SortEvent(

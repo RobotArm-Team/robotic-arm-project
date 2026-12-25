@@ -9,7 +9,10 @@ from .guards import alignment, LIMIT
 
 
 def measure(ws, ctrl):
-    samples = []
+    # Keep the first corners as the motion reference for the entire window.
+    origin = None
+    readings = []
+    extra = False
     last = (ws.agent._vision_health() or {}).get('frame_count')
     if not isinstance(last, int):
         raise ValueError('相机未就绪，取消纠偏')
@@ -27,12 +30,37 @@ def measure(ws, ctrl):
         im = cv2.imdecode(np.frombuffer(jpeg,np.uint8),cv2.IMREAD_COLOR) if jpeg else None
         if im is None:
             raise ValueError('取帧失败，取消纠偏')
-        corners = find_mat(im,ws.cfg).corners
-        if samples and np.linalg.norm(corners-samples[0],axis=1).max() > 2:
+        corners = find_mat(im,ws.cfg,diagnose_drift=True).corners
+        if origin is None:
+            origin = corners
+        if np.linalg.norm(corners-origin,axis=1).max() > 2:
             raise ValueError('白框位置变化，停止纠偏')
-        samples.append(corners)
-        if len(samples) == 3:
-            return [alignment(c,ws.cfg) for c in samples]
+        pose = alignment(corners,ws.cfg)
+        if pose['error_px'] > 31:
+            raise ValueError('白框偏移超出自动回位范围，停止纠偏')
+        readings.append(pose)
+        if len(readings) < 3:
+            continue
+        recent = readings[-3:]
+        if extra:
+            _connected(ws,ctrl)
+        if all(p['ok'] for p in recent):
+            return recent
+        # Do not average away a failed frame. Wait in place for jitter at
+        # the boundary, using the same frame budget and per-pose limits.
+        mixed = any(p['ok'] for p in recent)
+        borderline = all(abs(p['error_px'] - p['limit_px']) <= .3 for p in recent)
+        if not extra and not (mixed or borderline):
+            return recent
+        if not extra:
+            ws.phase = '白框接近偏移上限，正在原位复核'
+            ws.agent.log('观察位临界复核 ' + str([p['error_px'] for p in recent]))
+            extra = True
+            _connected(ws,ctrl)
+        if len(readings) >= 9 and not mixed:
+            return recent
+    if extra:
+        raise ValueError('白框偏移在上限附近波动，未连续三帧稳定，停止取件')
     raise ValueError('未收到三帧新画面，停止纠偏')
 
 
@@ -78,6 +106,8 @@ def recover_once(ws, ctrl, readings):
     error = max(p['error_px'] for p in after)
     ws.agent.log('自动回位后三帧最大偏差 %.2f px' % error)
     if not all(p['ok'] for p in after):
+        if _downward(after):
+            return correct_return(ws,ctrl,before=after)
         raise ValueError('自动回位后偏差仍为 %.2f 像素，停止分拣，请检查标定' % error)
     ws.phase = '自动回位完成，重新识别'
 
@@ -94,38 +124,90 @@ def recover_drift(ws,ctrl):
         ws.moving = False
 
 
-def correct_return(ws, ctrl):
+def _downward(readings):
+    return len(readings) == 3 and all(
+        LIMIT < p['error_px'] <= 31 and 10 <= p['shift'][0] <= 19 and 13 <= p['shift'][1] <= 21
+        for p in readings)
+
+
+def _verify_empty(ws, ctrl, shoulder, improvement=0):
+    arm = ctrl._ensure_arm()
+    for i,target in enumerate([86,shoulder,2,1,90,60],1):
+        _connected(ws,ctrl)
+        actual = arm.Arm_serial_servo_read(i)
+        # Backlash at the intermediate 127° command can leave feedback at
+        # 128°. Require visible convergence and three matching reads before
+        # the last step to the normal 126° observation shoulder setting.
+        if i == 2 and shoulder == 127 and actual == 128 and improvement >= 1:
+            for _ in range(2):
+                ctrl._wait(.12)
+                _connected(ws,ctrl)
+                if arm.Arm_serial_servo_read(2) != actual:
+                    raise ValueError('肩关节反馈不稳定，停止纠偏')
+            ws.agent.log('肩关节反馈连续三次 128°，白框偏差已降低 %.2f px' % improvement)
+            continue
+        if actual is None or not abs(actual-target) <= (0 if i == 2 else 1):
+            raise ValueError('关节或夹爪未处于空载观察位，停止纠偏（%d 号反馈 %s，目标 %d）' %
+                             (i,actual,target))
+
+
+def correct_return(ws, ctrl, before=None):
     """Only the measured downward image drift has a calibrated correction."""
     ws.phase = '自动纠偏 · 复核白框'
-    before = measure(ws,ctrl)
+    if before is None:
+        before = measure(ws,ctrl)
     if all(p['ok'] for p in before):
         return
-    for p in before:
-        x,y = p['shift']
-        if not (LIMIT < p['error_px'] <= 31 and 10 <= x <= 19 and 13 <= y <= 21):
-            if ctrl.current == 'white_auto':
-                return recover_once(ws,ctrl,before)
-            raise ValueError('偏移不在已标定的纠偏范围，停止取件')
+    if not _downward(before):
+        if ctrl.current == 'white_auto':
+            return recover_once(ws,ctrl,before)
+        raise ValueError('偏移不在已标定的纠偏范围，停止取件')
     if (ws.cfg.get('settled_observe') != [86,128,2,1,90] or
             ws.cfg.get('return_view_px') != [[59.73,46.66],[522.28,15.91],[636.88,440.79],[-3.93,476.86]]):
         raise ValueError('观察位标定已变化，停止纠偏')
-    arm = ctrl._ensure_arm()
-    for i,target in enumerate([86,128,2,1,90,60],1):
-        ws.check(ctrl)
-        actual = arm.Arm_serial_servo_read(i)
-        if actual is None or not abs(actual-target) <= (0 if i == 2 else 1):
-            raise ValueError('关节或夹爪未处于空载观察位，停止纠偏')
-    if time.monotonic()-ws.last_poll > 3 or ws.last_poll_gap > ws.align_started:
-        raise ValueError('页面已断开，取消纠偏')
-    ws.check(ctrl)
+    _verify_empty(ws,ctrl,128)
+    _connected(ws,ctrl)
     ws.phase = '自动纠偏 · 肩关节微调 1°'
     ws.move(ctrl,[86,127,2,1,90],1000)
     ctrl._wait(3)
     ws.phase = '自动纠偏 · 核对调整结果'
     after = measure(ws,ctrl)
+    _connected(ws,ctrl)
     error = max(p['error_px'] for p in after)
     ws.agent.log('观察位纠偏 %.2f → %.2f px' % (before[-1]['error_px'],error))
-    if not all(p['ok'] for p in after):
-        if ctrl.current == 'white_auto' and error <= max(p['error_px'] for p in before)+.5:
-            return recover_once(ws,ctrl,after)
-        raise ValueError('微调后白框偏移 %.2f 像素，停止取件，请检查标定' % error)
+    if all(p['ok'] for p in after):
+        return
+    # Reseating at 128° undoes the first correction. Check again at 127°,
+    # then allow just one more degree within the normal observation range.
+    if (ctrl.current in ('white_auto','white_view') and not ws.agent.DRY_RUN
+            and ws.cfg.get('observe') == [85,126,2,1,90]
+            and error < min(p['error_px'] for p in before) and _downward(after)):
+        for _ in range(3):
+            ctrl._wait(.65)
+            _connected(ws,ctrl)
+            settled = measure(ws,ctrl)
+            _connected(ws,ctrl)
+            previous = error
+            error = max(p['error_px'] for p in settled)
+            ws.agent.log('肩关节 127° 等待稳定 %.2f → %.2f px' % (previous,error))
+            if all(p['ok'] for p in settled):
+                return
+            if error < previous-.5:
+                continue
+            if (not _downward(settled) or error >= min(p['error_px'] for p in before)
+                    or error > previous+.5):
+                break
+            _verify_empty(ws,ctrl,127,min(p['error_px'] for p in before)-error)
+            _connected(ws,ctrl)
+            ws.phase = '复核仍偏移，肩关节再微调 1°（2/2）'
+            ws.move(ctrl,[86,126,2,1,90],1000)
+            ctrl._wait(3)
+            _connected(ws,ctrl)
+            final = measure(ws,ctrl)
+            _connected(ws,ctrl)
+            error = max(p['error_px'] for p in final)
+            ws.agent.log('观察位二次纠偏后三帧最大偏差 %.2f px' % error)
+            if all(p['ok'] for p in final):
+                return
+            break
+    raise ValueError('微调后白框偏移 %.2f 像素，停止取件，请检查标定' % error)

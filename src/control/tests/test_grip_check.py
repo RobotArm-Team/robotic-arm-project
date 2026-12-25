@@ -114,3 +114,83 @@ def test_shift_refused(distance, cls, score, count, allowed):
     view = dict(stack=dict(layers=1), detections=[obj], _obstacles=[obj]*count)
     original = dict(class_id='other', xy_mm=[0,240])
     assert gesture_sort.retry_target(ws, view, original, allowed)[0] is None
+
+@pytest.mark.parametrize('case', [
+    'held', 'empty', 'stop', 'timeout', 'disconnect', 'reconnected',
+    'pose', 'changed', 'late_verify', 'stop_verify', 'disconnect_verify',
+])
+def test_149_decision(case):
+    from threading import Event
+    from src.control.white_sort import grip_check as grip
+    ws, ctrl = rig([149]*14 + [148 if case == 'changed' else 149])
+    ctrl._stop = Event()
+    previous = ctrl.last_sort = {'ok': True}
+    ws.agent.SORT_LABELS = {'other': '其他垃圾'}
+    ws.last_poll, ws.last_poll_gap = 100., 0.
+    now = [100.]
+    above = [90, 80, 60, 50, 90]
+    actions = []
+
+    def check(controller):
+        if controller._stop.is_set():
+            raise InterruptedError()
+
+    def verify(*args, **kwargs):
+        if case == 'pose':
+            raise ValueError('姿态')
+        if case == 'late_verify':
+            ws.last_poll = now[0] = 160.
+        if case == 'stop_verify':
+            ctrl._stop.set()
+        if case == 'disconnect_verify':
+            now[0] += 4
+
+    def wait(dt):
+        if 'grip_id' not in ctrl.last_sort:
+            return
+        assert not actions
+        token = ctrl.last_sort['grip_id']
+        assert ctrl.last_sort['label'] == '其他垃圾'
+        assert not grip.answer_grip(ctrl, 'grip_held_old')
+        assert not grip.answer_grip(ctrl, 'grip_invalid_' + token)
+        if case == 'stop':
+            ctrl._stop.set()
+        if case == 'timeout':
+            ws.last_poll = now[0] = 160.
+        if case in ('disconnect', 'reconnected'):
+            now[0] += 4
+            if case == 'reconnected':
+                ws.last_poll_gap = ws.last_poll = now[0]
+        action = ('grip_empty_' if case == 'empty' else 'grip_held_') + token
+        actions.append(action)
+        assert grip.answer_grip(ctrl, action) == (case not in ('stop','timeout'))
+        assert not grip.answer_grip(ctrl, 'grip_held_' + token)
+        assert not grip.answer_grip(ctrl, 'grip_empty_' + token)
+
+    ws.check.side_effect = check
+    ws.verify.side_effect = verify
+    ctrl._wait.side_effect = wait
+    with patch.object(grip.time, 'monotonic', side_effect=lambda:now[0]):
+        args = ws, ctrl, above, None, 'other', above
+        if case == 'held':
+            grip.confirm_lift(*args)
+        elif case == 'empty':
+            with pytest.raises(EmptyGrip):
+                grip.confirm_lift(*args)
+            ws.observe_pose.assert_called_once()
+            ws.clamp.assert_called_once_with(ctrl, False)
+        elif case.startswith('stop'):
+            with pytest.raises(InterruptedError):
+                grip.confirm_lift(*args)
+        else:
+            reason = {'pose':'姿态','changed':'读数','timeout':'超时','late_verify':'超时'}
+            with pytest.raises(ValueError, match=reason.get(case, '断开')):
+                grip.confirm_lift(*args)
+        if case in ('held','empty'):
+            ws.verify.assert_called_once_with(ctrl, above, tolerance=4)
+            assert ctrl._ensure_arm.return_value.Arm_serial_servo_read.call_count == 15
+        if case != 'empty':
+            ws.clamp.assert_not_called()
+            ws.move.assert_not_called()
+        assert ctrl.last_sort is previous and ctrl._grip_pending is None
+        assert not grip.answer_grip(ctrl, actions[0])

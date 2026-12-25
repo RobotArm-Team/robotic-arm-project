@@ -428,6 +428,130 @@ def separate_cubes(data, cfg):
     return True
 
 
+def staggered_rows(im, data, cfg):
+    '''Resolve staggered rows when perspective closes the gap between boxes.'''
+    items = data.get('detections', [])
+    if (len(items) < 2 or cfg['cube'] != 29 or not data.get('outline')
+            or data.get('error') or not (data.get('pose') or {}).get('ok')):
+        return False
+    # The two rows must have distinct footprints. Never infer a gap just
+    # from the projected XY of vertically aligned faces of a tower.
+    for i, obj in enumerate(items):
+        x,y,w,h = obj['bbox_px']
+        if (obj.get('confidence',0) < .75 or not obj.get('xy_mm')
+                or min(x,y,640-x-w,480-y-h) < 4 or not 95 <= w <= 228
+                or not 105 <= h <= 240 or not .85*w <= h <= 1.5*w
+                or (not obj.get('reachable') and obj.get('reason') != '相邻积木过近')):
+            return False
+        for other in items[:i]:
+            a,b,c,d = other['bbox_px']
+            dx = abs(x+w/2-a-c/2)
+            u,v = np.subtract(obj['xy_mm'],other['xy_mm'])
+            if hypot(u,v) < 1.2*cfg['cube']:
+                return False
+            if dx >= .62*max(w,c) and abs(u) >= cfg['cube']:
+                continue
+            gap = max(y-b-d, b-y-h)
+            if (gap < -.10*min(h,d) or abs(v) < 1.6*cfg['cube'] or (y-b)*v >= 0
+                    or dx < .40*min(w,c)):
+                return False
+
+    # Check each box against the calibrated one-cube envelope AND look
+    # for a real top/front edge across its middle, including printed tops.
+    from .height_projection import levels
+    try:
+        mat = find_mat(im,cfg)
+    except ValueError:
+        return False
+    projection = four_projection(cfg)
+    for obj in items:
+        x,y,w,h = obj['bbox_px']
+        u,v = obj['xy_mm']
+        front = levels(mat,[u,v],projection)
+        back = levels(mat,[u,v+cfg['cube']],projection)
+        if (front is None or back is None or abs(y+h-front[0,1]) > 26
+                or abs(y-back[1,1]) > 26 or abs(x+w/2-front[1,0]) > .22*w):
+            return False
+        seam = round(float(front[1,1]))
+        lo,hi = max(y+int(.35*h),seam-22),min(y+int(.67*h),seam+22)
+        if lo >= hi:
+            return False
+        band = im[lo-3:hi+3,x+w//4:x+3*w//4].astype(np.int16)
+        contrast = np.max(np.abs(band[6:]-band[:-6]),axis=2)
+        if not np.any(np.median(contrast,axis=1) >= 35):
+            return False
+    return True
+
+
+def visible_far_border(im, mat, base, projection):
+    """A projected four-high column cannot cover a clearly visible mat ridge."""
+    from .height_projection import levels
+    column = levels(mat,base,projection)
+    if column is None or column[4,1] >= 0:
+        return False
+    # Sample across the projected column, along the actual curved mat edge.
+    xs = np.linspace(base[0]-10,base[0]+10,51)
+    uv = np.rint(mat.pixels(np.column_stack((xs,np.full_like(xs,mat.half))))).astype(int)
+    x,y = uv.T
+    if min(x)<0 or max(x)>=640 or min(y)<6 or max(y)>=474:
+        return False
+    gray = cv2.cvtColor(im,cv2.COLOR_BGR2GRAY)
+    ridge = np.minimum.reduce([gray[y+i,x] for i in range(-2,3)])
+    light = np.minimum(gray[y-6,x],gray[y+6,x])
+    return np.mean((light>145) & (ridge<110) & (light.astype(int)-ridge>55)) >= .85
+
+
+def floor_pair(im, data, cfg, anchor):
+    """Resolve nearly touching image boxes using two separate horizontal tops."""
+    items = data.get('detections', [])
+    if (len(items) != 2 or cfg['cube'] != 29 or not data.get('outline')
+            or data.get('error') or not (data.get('pose') or {}).get('ok')):
+        return False
+    back,front = sorted(items,key=lambda o:o['bbox_px'][1])
+    for obj in items:
+        x,y,w,h = obj['bbox_px']
+        if (not obj.get('reachable') or not obj.get('xy_mm') or obj['confidence'] < .85
+                or min(x,y,640-x-w,480-y-h) < 4 or not 100 <= w <= 228
+                or not .85*w <= h <= 1.35*w):
+            return False
+    x,y,w,h = back['bbox_px']
+    a,b,c,d = front['bbox_px']
+    if (b-y-h < -.10*min(h,d) or c < 1.15*w
+            or back['xy_mm'][1]-front['xy_mm'][1] < 50):
+        return False
+    from .height_projection import seam_base, check_height
+    mat = find_mat(im,cfg)
+    projection = four_projection(cfg)
+    if anchor:
+        cx,seam,upper,middle = anchor
+        base = seam_base(mat,[cx,seam],projection)
+        error = check_height(mat,base,projection,[seam,middle,upper]) if base else None
+        if error is None or (error <= 18 and not visible_far_border(im,mat,base,projection)):
+            return False
+    for obj in items:
+        x,y,w,h = obj['bbox_px']
+        hsv = cv2.cvtColor(im[y:y+h,x:x+w],cv2.COLOR_BGR2HSV)
+        mask = ((hsv[:,:,1]>90) & (hsv[:,:,2]>100)).astype(np.uint8)
+        contours = cv2.findContours(mask,cv2.RETR_EXTERNAL,cv2.CHAIN_APPROX_SIMPLE)[-2]
+        if not contours:
+            return False
+        face = max(contours,key=cv2.contourArea)
+        quad = cv2.approxPolyDP(face,.04*cv2.arcLength(face,True),True)
+        if (len(quad)!=4 or not cv2.isContourConvex(quad)
+                or not .20 <= cv2.contourArea(face)/(w*h) <= .50):
+            return False
+        u,v = quad.reshape(4,2).mean(axis=0)
+        if not (.35*w <= u <= .65*w and .18*h <= v <= .42*h):
+            return False
+        # seam_base uses the front edge. At the centre of a top face remove
+        # that half-cube offset and compare to the independently located box.
+        point = seam_base(mat,[x+u,y+v],projection)
+        if not point or hypot(point[0]-obj['xy_mm'][0],
+                              point[1]-cfg['cube']/2-obj['xy_mm'][1]) > 8:
+            return False
+    return True
+
+
 class Stack:
     def __init__(self):
         self.samples = deque(maxlen=5)
@@ -438,7 +562,8 @@ class Stack:
 
     def observe(self, im, data, cfg, stamp, detector=None):
         anchor = stack_anchor(im, data['detections']) if data.get('outline') else None
-        if not anchor and separate_cubes(data, cfg):
+        if ((not anchor and (separate_cubes(data, cfg) or staggered_rows(im,data,cfg)))
+                or floor_pair(im,data,cfg,anchor)):
             self.samples.clear()
             self.single_points.clear()
             self.anchor = None

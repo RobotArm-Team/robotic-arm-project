@@ -24,7 +24,17 @@ def answer_grip(ctrl, action):
 
 def ask_grip(ws, ctrl, cls, above):
     token = secrets.token_hex(10)
-    deadline = time.monotonic() + 60
+    started = time.monotonic()
+    deadline = started + 60
+    def check_pending():
+        ws.check(ctrl)
+        now = time.monotonic()
+        if now >= deadline:
+            raise ValueError('夹持确认超时，已停止，请检查夹爪')
+        if now - ws.last_poll > 3 or ws.last_poll_gap > started:
+            raise ValueError('分拣页面已断开，已停止，请检查夹爪')
+
+    check_pending()
     answers = []
     previous = ctrl.last_sort
     ws.phase = '夹爪反馈 149°，等待确认，请勿伸手'
@@ -32,21 +42,19 @@ def ask_grip(ws, ctrl, cls, above):
         ctrl._grip_pending = token, deadline, answers
         ctrl.last_sort = dict(grip_id=token, class_id=cls, label=ws.agent.SORT_LABELS[cls])
     try:
-        while time.monotonic() < deadline:
-            ws.check(ctrl)
-            if time.monotonic() - ws.last_poll > 3:
-                raise ValueError('分拣页面已断开，已停止，请检查夹爪')
+        while True:
+            check_pending()
             with _lock:
                 choice = answers[0] if answers else None
             if choice:
                 ws.verify(ctrl, above, tolerance=4)
                 if ctrl._ensure_arm().Arm_serial_servo_read(6) != 149:
                     raise ValueError('夹爪读数已变化，已停止，请检查夹爪')
-                ws.check(ctrl)
+                check_pending()
                 ws.agent.log('149° 现场确认 ' + choice)
+                ws.phase = '已确认夹稳，准备投放' if choice == 'held' else '已确认空夹'
                 return choice
             ctrl._wait(.1)
-        raise ValueError('夹持确认超时，已停止，请检查夹爪')
     finally:
         with _lock:
             ctrl._grip_pending = None

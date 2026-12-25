@@ -24,25 +24,25 @@ public class SortTask {
     private String armId;
 
     @Column(name = "x_mm", nullable = false)
-    private double xMm;
+    private Double xMm;
 
     @Column(name = "y_mm", nullable = false)
-    private double yMm;
+    private Double yMm;
 
     @Column(name = "z_mm", nullable = false)
-    private double zMm;
+    private Double zMm;
 
     @Column(name = "calibration_id", nullable = false, length = 64)
     private String calibrationId;
 
     @Column(name = "workspace_ok", nullable = false)
-    private boolean workspaceOk;
+    private Boolean workspaceOk;
 
     @Column(name = "bin_id", nullable = false, length = 64)
     private String binId;
 
     @Column(name = "timeout_ms", nullable = false)
-    private long timeoutMs;
+    private Long timeoutMs;
 
     @Enumerated(EnumType.STRING)
     @Column(name = "status", nullable = false, length = 32)
@@ -61,7 +61,7 @@ public class SortTask {
     private String errorCode;
 
     @Column(name = "duration_ms", nullable = false)
-    private double durationMs;
+    private Double durationMs;
 
     @Column(name = "created_at", nullable = false)
     private Instant createdAt;
@@ -88,7 +88,7 @@ public class SortTask {
         this.errorCode = errorCode;
         this.visionVerified = false;
         this.retryCount = 0;
-        this.durationMs = 0;
+        this.durationMs = 0.0;
         this.createdAt = now;
         this.updatedAt = now;
     }
@@ -108,15 +108,15 @@ public class SortTask {
         return armId;
     }
 
-    public double getXMm() {
+    public Double getXMm() {
         return xMm;
     }
 
-    public double getYMm() {
+    public Double getYMm() {
         return yMm;
     }
 
-    public double getZMm() {
+    public Double getZMm() {
         return zMm;
     }
 
@@ -124,7 +124,7 @@ public class SortTask {
         return calibrationId;
     }
 
-    public boolean isWorkspaceOk() {
+    public Boolean isWorkspaceOk() {
         return workspaceOk;
     }
 
@@ -132,7 +132,7 @@ public class SortTask {
         return binId;
     }
 
-    public long getTimeoutMs() {
+    public Long getTimeoutMs() {
         return timeoutMs;
     }
 
@@ -156,7 +156,7 @@ public class SortTask {
         return errorCode;
     }
 
-    public double getDurationMs() {
+    public Double getDurationMs() {
         return durationMs;
     }
 
