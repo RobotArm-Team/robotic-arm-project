@@ -28,7 +28,8 @@ jobs:
       - name: Vision, mock control and feedback
         run: |
           python -m pip install -r requirements-test.txt
-          python -m pytest -q src/vision/tests src/control/tests tools/test_feedback_dataset.py
+          python -m compileall -q tools
+          python -m pytest -q src/vision/tests src/control/tests tools
       - name: Dashboard
         run: |
           node --check src/web/app.js
