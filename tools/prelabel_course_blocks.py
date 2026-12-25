@@ -1,11 +1,11 @@
-"""Create review-only LabelMe solid-color-face boxes for course blocks.
+"""Create legacy review-only LabelMe solid-color-face boxes for course blocks.
 
 Usage:
     python tools/prelabel_course_blocks.py SOURCE_IMAGES OUTPUT_IMAGES
 
 The output directory must not exist. Each image is copied beside its draft JSON.
-Only the large blue/red/green/yellow face is drafted. Every draft must be
-checked in Model Adapter before it counts as a label.
+Only the large blue/red/green/yellow face is drafted. The project now trains
+on complete-block boxes, so do not use this script for the formal dataset.
 """
 
 from __future__ import annotations

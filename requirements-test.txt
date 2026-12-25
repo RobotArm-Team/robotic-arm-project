@@ -1,0 +1,4 @@
+-r src/control/requirements.txt
+opencv-python-headless>=4.8,<5
+Pillow>=10
+PyYAML>=6

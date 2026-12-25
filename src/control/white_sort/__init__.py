@@ -112,6 +112,8 @@ class Workspace:
 
     def watch(self):
         from .stack import Stack, SceneCheck
+        from .review import Review
+        review = Review()
         scene = SceneCheck()
         stack = Stack()
         detector = None
@@ -124,6 +126,7 @@ class Workspace:
                 scene = SceneCheck()
                 previous = None
                 history.clear()
+                review = Review()
                 time.sleep(.06 if self.moving else .2)
                 continue
             try:
@@ -145,6 +148,7 @@ class Workspace:
                 if not scene.update(im,stamp):
                     stack = Stack()
                     history.clear()
+                    review = Review()
                     self.snapshot = stamp, dict(frame_id=str(seq), detections=[], stack=dict(
                         steady=False, ready=False, blocked=True, reason='等待观察画面稳定'))
                     time.sleep(.08)
@@ -163,18 +167,27 @@ class Workspace:
                 if not self.moving:
                     if stamp - last > 1.6 or data.get('error'):
                         history.clear()
+                        review = Review()
                     last = stamp
                     from .sort_recovery import preview_paths
                     preview_paths(self,data)
                     view = confirmed_view(data, history)
                     view['pose'] = data.get('pose')
-                    self.snapshot = stamp, view
+                    # Feedback must not trigger another inference or interrupt sorting.
+                    try:
+                        review.update(view, im, frame, detector, stamp, allow_retry=False)
+                    except Exception as exc:
+                        review = Review()
+                        view['review_error'] = str(exc)
+                    if not self.moving:
+                        self.snapshot = stamp, view
                 # Inference already spans multiple camera frames. The seq guard
                 # above throttles polling when the camera has not advanced.
             except Exception as e:
                 stack = Stack()
                 scene = SceneCheck()
                 history.clear()
+                review = Review()
                 self.snapshot = time.monotonic(), {'error':str(e), 'detections':[]}
                 time.sleep(.6)
 

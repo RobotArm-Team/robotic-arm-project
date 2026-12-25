@@ -9,7 +9,7 @@ class Review:
         self.frames = []
         self.retry_at = 0
 
-    def update(self, view, image, jpeg, detector, now):
+    def update(self, view, image, jpeg, detector, now, *, allow_retry=True):
         if not view.get('outline') or view.get('error') or not view.get('stack', {}).get('steady'):
             self.frames.clear()
             return
@@ -44,7 +44,7 @@ class Review:
                 if frames[-1]:
                     preview = dict(max(frames[-1],key=lambda i:i['confidence']),source='previous')
                     issue = '短暂丢失'
-                elif now >= self.retry_at:
+                elif allow_retry and now >= self.retry_at:
                     self.retry_at = now + 3
                     enhanced = cv2.convertScaleAbs(image, alpha=1.22, beta=10)
                     best = max(detector.predict(enhanced), key=lambda b:b[1], default=None)

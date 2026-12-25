@@ -8,6 +8,8 @@
 
 ---
 
+[交付与测试记录](docs/VERIFICATION.md) · [v4 评估与权重校验](docs/vision/TRAINING_FULL_BLOCK_V4_CORNERS.md) · [成员分工](#成员分工与许可证)
+
 ## 目录
 
 - [系统概览](#系统概览)
@@ -74,7 +76,7 @@
 | E1 手势互动 | 识别握拳、张掌、捏合等 7 类手势，按编号匹配动作 | 已验证手势判断与预设动作 |
 | E2 语音控制 | 支持分类、跳舞、巡逻、鼓掌、挥手 | 语音已接入分拣，Vosk 离线识别 6 条演示指令 |
 
-**验证范围说明：** 上表结果分别来自独立测试集（视觉）、设备调试（标定与分拣）和本机故障模拟（异常），统计范围各不相同；手势与语音的软件逻辑有 45 项单测通过，真机触发正确率与有效语音启动比例、完整故障注入与事件展示延迟已现场统计。
+**验证范围**　当前演示覆盖单块和多块平铺分拣。视觉指标来自独立图片测试，设备调试和故障模拟分别记录。现场触发率、正确入筐率和延迟等指标需结合对应的试验次数及原始记录判读。
 
 ---
 
@@ -135,10 +137,10 @@ python run_tests.py
 
 # 2) 控制模块测试（Mock 控制器 + 安全门禁，无需硬件）
 cd ..
-pip install -r src/control/requirements.txt
-python -m pytest src/control/tests/ -q
+python -m pip install -r requirements-test.txt
+python -m pytest -q src/vision/tests src/control/tests tools
 
-# 3) 前端单元测试（11 项）
+# 3) 前端单元测试（13 项）
 cd src/web
 node --test *.test.js
 ```
@@ -298,14 +300,17 @@ node server.mjs     # 或 npm start
 
 ## 测试
 
+从仓库根目录开始，每行命令独立执行。先在独立 Python 环境中运行 `python -m pip install -r requirements-test.txt`。后端使用 JDK 17，Windows 下请确认 `JAVA_HOME` 和 `javac` 指向同一套 JDK。详见[验证记录](docs/VERIFICATION.md)。
+
 | 范围 | 命令 | 说明 |
 | --- | --- | --- |
 | 手势 + 语音 | `cd src && python run_tests.py` | 45 项，纯标准库，无需摄像头 |
 | 手势（pytest） | `cd src/gesture && python -m pytest tests -v` | 几何分类、确认门控、时序平滑 |
 | 控制 | `python -m pytest src/control/tests/ -q` | Mock 控制器、安全门禁、状态机 |
 | 视觉门控 | `python -m pytest src/vision/tests -q` | 多帧稳定确认 |
+| 反馈样本 | `python -m pytest tools -q` | 反馈导出、复核、合并与数据集预检 |
 | 后端 | `cd src/backend && .\mvnw.cmd test` | JUnit 测试 |
-| 前端 | `cd src/web && node --test *.test.js` | 11 项，Node 原生测试 |
+| 前端 | `cd src/web && node --test *.test.js` | 13 项，Node 原生测试 |
 
 功能验收标准（F1 视觉 / F2 任意位置分拣 / F3 看板 / F4 兜底 / E1 手势 / E2 语音）见 [需求基线](docs/requirements/requirements-baseline.md)。
 
@@ -343,6 +348,8 @@ node server.mjs     # 或 npm start
 | --- | --- | --- | --- |
 | 胡悦佳 | 手势与语音交互 | 7 类手势、6 条语音指令，45 项单测通过 | 25% |
 | 王奕涵 | 视觉识别与集成 | 四类垃圾识别、v4 板端部署，mAP@0.5 达 99.4% | 25% |
-| 杨静丽 | 机械臂标定与分拣 | 多点标定、任意位置抓取和多块分拣 | 25% |
+| 杨静丽 | 机械臂标定与分拣 | 多点标定、工作区内定位和多块平铺分拣 | 25% |
 | 刘益彤 | 全栈管理平台 | 接入四路服务，支持任务回查与异常记录 | 25% |
 
+
+本仓库采用 [Apache License 2.0](LICENSE)。课程材料的使用范围另见[材料说明](docs/course-reference/materials/README.md)。
