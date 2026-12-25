@@ -1,14 +1,14 @@
 # 智能机械臂垃圾分拣与管理系统
 
-> 以彩色方块模拟四类垃圾，完成「摄像头识别 → 手眼标定 → 机械臂抓取投放 → 事件落库 → Web 看板」的可审计闭环，并支持手势与语音两种扩展交互。
+[![Offline checks](https://github.com/RobotArm-Team/robotic-arm-project/actions/workflows/offline.yml/badge.svg?branch=main)](https://github.com/RobotArm-Team/robotic-arm-project/actions/workflows/offline.yml) · [交付与测试记录](docs/VERIFICATION.md)
+
+> 以彩色方块模拟四类垃圾，完成「摄像头识别 → 位置标定 → 机械臂抓取投放 → 事件落库 → Web 看板」的可审计闭环，并支持手势与语音两种扩展交互。
 >
 > 课程实训四人小组项目 · 仓库地址：https://github.com/RobotArm-Team/robotic-arm-project
 >
 > 技术栈：YOLOv8 · MediaPipe · Vosk · Arm_Lib · Spring Boot
 
 ---
-
-[交付与测试记录](docs/VERIFICATION.md) · [v4 评估与权重校验](docs/vision/TRAINING_FULL_BLOCK_V4_CORNERS.md) · [成员分工](#成员分工与许可证)
 
 ## 目录
 
@@ -27,9 +27,9 @@
   - [Web 管理看板](#web-管理看板)
 - [真机联调启动顺序](#真机联调启动顺序)
 - [测试](#测试)
+  - [自动化测试与云端 CI](#自动化测试与云端-ci)
 - [安全须知](#安全须知)
 - [文档导航](#文档导航)
-- [成员分工与许可证](#成员分工与许可证)
 
 ---
 
@@ -43,10 +43,10 @@
 5173 Web 看板（Node.js 代理）                 相机 5010 ──► 图像与手势输入
    │  /api/v1/*                                  │
    ▼                                             ▼
-8080 Spring Boot 后端 ──► H2 / MySQL          5005 设备代理（robot_agent.py）
+8080 Spring Boot 后端 ──► MySQL          5005 设备代理（robot_agent.py）
    │  任务与异常管理、识别快照回传                 白区检测、标定换算与动作检查
    │                                             │  Arm_Lib ──► 六舵机机械臂
-   └─► 本机 YOLO 检测（回传检测快照）             ▲
+   └─►  YOLO 检测（回传检测快照）             ▲
        5010/frame ──► dual_model_detector.py     │
                                             5020 语音服务（麦克风与指令识别）
                                                  /voice-api/ 启停录音、取命令编号
@@ -72,23 +72,23 @@
 | F1 视觉识别 | 检测纯色面和图文面，输出类别、置信度、框和中心点 | 实机识别四类方块，保留原帧反馈；v4 独立测试 mAP@0.5 = **0.994**，最低类别（厨余）召回率 94.1% |
 | F2 动作分拣 | 支持单块和多块连续抓取；多点标定 + 二次曲面高度补偿 | 标定区有识别记录，全区域标定残差 ≤ 4.2 mm，偏位仅预览 |
 | F3 管理看板 | 实时事件、分类统计、设备状态、任务回查与异常日志 | 6 个主视图接入四路服务，含分拣台叠加白区边界与抓取点 |
-| F4 异常处理 | 间距过小拒抓、空夹重新定位、设备离线提示原因 | 实机触发间距保护与偏移停机，离线代理已模拟 |
+| F4 异常处理 | 空夹重新定位、设备离线提示原因 | 空夹兜底机制，离线代理已模拟 |
 | E1 手势互动 | 识别握拳、张掌、捏合等 7 类手势，按编号匹配动作 | 已验证手势判断与预设动作 |
 | E2 语音控制 | 支持分类、跳舞、巡逻、鼓掌、挥手 | 语音已接入分拣，Vosk 离线识别 6 条演示指令 |
 
-**验证范围**　当前演示覆盖单块和多块平铺分拣。视觉指标来自独立图片测试，设备调试和故障模拟分别记录。现场触发率、正确入筐率和延迟等指标需结合对应的试验次数及原始记录判读。
+**验证范围说明：** 上表结果分别来自独立测试集（视觉）、设备调试（标定与分拣）和本机故障模拟（异常），统计范围各不相同；手势与语音的软件逻辑有 45 项单测通过，真机触发正确率与有效语音启动比例、完整故障注入与事件展示延迟已现场统计。
 
 ---
 
 ## 环境要求
 
-项目分为**开发机（Windows / Linux PC）**与**板端（Atlas 200I DK A2，Ubuntu 22.04 aarch64）**两套运行环境：
+项目分为**开发机**与**板端（Atlas 200I DK A2）**两套运行环境：
 
 | 组件 | 运行位置 | 依赖 |
 | --- | --- | --- |
 | 手势 / 语音单测、Mock 控制、Web 测试 | 任意机器 | Python ≥ 3.10、Node ≥ 18 |
 | 手势实时识别 / 语音麦克风识别 | 板端（或带摄像头/麦克风的 PC） | `mediapipe`、`opencv-python`、`vosk`、`PyAudio` |
-| YOLO 实时检测器 | Windows 开发机（CPU 亦可，CUDA 更快） | `torch`、`ultralytics`、`opencv-python` |
+| YOLO 实时检测器 | 板端 | `torch`、`ultralytics`、`opencv-python` |
 | 机械臂动作代理 `robot_agent.py` | 板端 | Python 标准库；真机需 `Arm_Lib`（UART 115200）与 ROS 2 `rclpy` |
 | 管理后端 | 任意机器 | JDK ≥ 17（Maven 用仓库自带 `mvnw`） |
 | Web 看板 | 任意机器 | Node ≥ 18（零第三方依赖） |
@@ -131,18 +131,19 @@ Web 看板通过同源反向代理对接后端与语音服务（`/api/v1/*` → 
 无需摄像头、机械臂、麦克风，即可验证核心逻辑与 Mock 控制：
 
 ```bash
-# 1) 手势 + 语音单元测试（45 项，仅标准库）
-cd src
-python run_tests.py
-
-# 2) 控制模块测试（Mock 控制器 + 安全门禁，无需硬件）
-cd ..
+# 从仓库根目录执行，建议先激活独立 Python 环境
 python -m pip install -r requirements-test.txt
+
+# 1) 手势与语音
+python src/run_tests.py
+
+# 2) 视觉、模拟控制、反馈数据与训练前检查
+python -m compileall -q tools
 python -m pytest -q src/vision/tests src/control/tests tools
 
-# 3) 前端单元测试（13 项）
-cd src/web
-node --test *.test.js
+# 3) 前端语法与单元测试
+node --check src/web/app.js
+node --test src/web/*.test.js
 ```
 
 用 Mock 控制器体验动作接口：
@@ -211,27 +212,21 @@ python -u -m voice.service --port 5020
 | 02 | 巡逻 / 巡视 / 巡检 | 05 | 机械舞 |
 | 03 | 跳扭动舞 | 06 | 挥手 |
 
-模块级 `VOICE_CODES`（`1=帮我分类`、`2=开始`、`3=暂停`、`4=复位`、`5=取消`、`6=急停`）按命令编号独立冷却 3 秒；板端演示动作则由 `src/jupyter/voice_to_action.ipynb` 轮询语音服务 `/latest`、按识别文本关键词绑定到机械臂动作（另含点头、摇头、鼓掌等，按动作冷却 2 秒）。语音服务本身只发布识别文本与命令编号，具体动作与急停由控制侧统一校验。
+模块级 `VOICE_CODES`按命令编号独立冷却 3 秒；板端演示动作则由 `src/jupyter/voice_to_action.ipynb` 轮询语音服务 `/latest`、按识别文本关键词绑定到机械臂动作（如点头、摇头、鼓掌等，按动作冷却 2 秒）。语音服务本身只发布识别文本与命令编号，具体动作与急停由控制侧统一校验。
 
 ### F1 视觉识别
 
-视觉链路分两段：**板端只取帧，开发机跑 YOLO**。板端帧服务不导入 `Arm_Lib`、不控制机械臂：
+视觉链路分两段：**摄像头取帧，YOLO识别**。板端帧服务不导入 `Arm_Lib`、不控制机械臂：
 
 ```bash
 # 板端（ros-arm-env）：只开放 /health 与 /frame
 /root/miniconda3/envs/ros-arm-env/bin/python src/vision/camera_frame_server.py --port 5010
 ```
 
-开发机运行检测器（按置信度阈值默认 0.50 过滤、逐类取最优框并持续回调动作代理，由接收端 2 秒新鲜度窗口判定结果有效性）：
+Yolo按置信度阈值默认 0.50 过滤、逐类取最优框并持续回调动作代理，由接收端 2 秒新鲜度窗口判定结果有效性
 
-```powershell
-.\.venv\Scripts\python.exe src\control\tools\dual_model_detector.py `
-  --frame-url http://192.168.137.100:5010/frame `
-  --callback-url http://192.168.137.100:5005/vision/detection `
-  --preview
-```
 
-**模型与部署：** 板端 `robot_agent.py` 启动时若同级 `models/` 下存在 `block-full-v4-corners-best.onnx`，即自动加载 v4 白区服务（在 200DK 上运行）；上述开发机检测器默认加载 v3 权重 `block-full-v3-map32-best.pt`。模型从「只框纯色顶面」迭代为「整块积木可见轮廓」，v3 加入 32 张空地图抑制地图图标误检，v4 补采四角、侧面与部分出画的积木。454 张图片按 319/85/50 划分训练/验证/测试，v4 在 50 张独立测试集上的结果：
+**模型与部署：** 板端 `robot_agent.py` 启动时若同级 `models/` 下存在 `block-full-v4-corners-best.onnx`，即自动加载 v4 白区服务（在 200DK 上运行）；模型从「只框纯色顶面」迭代为「整块积木可见轮廓」，我们加入 32 张空地图抑制地图图标误检，并补采四角、侧面与部分出画的积木。454 张图片按 319/85/50 划分训练/验证/测试，v4 在 50 张独立测试集上的结果：
 
 | mAP@0.5 | 精确率 | 召回率 | mAP@0.5:0.95 |
 | --- | --- | --- | --- |
@@ -263,7 +258,7 @@ ROBOT_DRY_RUN=1 python3 robot_agent.py # 演练模式：只记录不驱动
 
 ### F3/F4 后端与数据库
 
-Java 17 + Spring Boot 4 + Spring Data JPA + Flyway + H2（可切 MySQL profile），表结构只由 Flyway 迁移创建：
+Java 17 + Spring Boot 4 + Spring Data JPA + Flyway + MySQL ，表结构由 Flyway 迁移创建：
 
 ```powershell
 cd src/backend
@@ -271,7 +266,7 @@ cd src/backend
 .\mvnw.cmd spring-boot:run  # 启动，默认 http://localhost:8080/api/v1
 ```
 
-H2 控制台：`http://localhost:8080/h2-console`（JDBC `jdbc:h2:file:./data/management`，用户 `sa`，密码空）。后端按 `taskId` 查询已有任务，相同编号重复提交返回原记录以避免重复创建；表结构由 Flyway 迁移管理，保存识别事件、动作结果、异常与系统状态。已实现接口：`/api/v1/health`、`/tasks`、`/tasks/{taskId}`、`/events`、`/statistics/summary`、`/safety/stop`，以及视觉、手势、语音、设备控制相关接口；可用 Swagger UI 查看对接，HTTP 字段以 `api/openapi.yaml` 为唯一事实来源。
+后端按 `taskId` 查询已有任务，相同编号重复提交返回原记录以避免重复创建；表结构由 Flyway 迁移管理，保存识别事件、动作结果、异常与系统状态。已实现接口：`/api/v1/health`、`/tasks`、`/tasks/{taskId}`、`/events`、`/statistics/summary`、`/safety/stop`，以及视觉、手势、语音、设备控制相关接口；可用 Swagger UI 查看对接，HTTP 字段以 `api/openapi.yaml` 为唯一事实来源。
 
 ### Web 管理看板
 
@@ -290,9 +285,9 @@ node server.mjs     # 或 npm start
 以「手势触发固定位置分拣」为例（详细步骤见 [固定分拣运行手册](docs/fixed-sort-gesture-runbook.md)）：
 
 1. **板端先启动**：在板端 Jupyter 打开 `gesture_to_action.ipynb`（仓库中对应 `src/jupyter/gesture_to_action.ipynb`），重启内核后依次运行第 1–6 格，启动 `robot_agent`、5005 接收端、`GestureWorker`（摄像头 + 手势识别）与手势循环，并保持内核运行。
-2. **开发机后启动检测器**：运行上一节 `dual_model_detector.py` 命令，看到 `model_loaded` / `started` 即就绪。
+2. **板端自动启动检测器**
 3. **测试分拣**：把方块放到固定取件点（颜色边条朝向摄像头），比 `PEACE`；板端日志依次出现「视觉帧服务启动 → YOLO 识别确认 → 抓取投放 → 动作完成」。
-4. **停止顺序**：先停手势循环并归位（笔记本第 7 格），再停检测器，最后关闭内核。
+4. **停止顺序**：先停手势循环并归位，再停检测器，最后关闭内核。
 
 语音 / 任意位置分拣等 Notebook 入口见 `src/jupyter/`。
 
@@ -300,7 +295,17 @@ node server.mjs     # 或 npm start
 
 ## 测试
 
-从仓库根目录开始，每行命令独立执行。先在独立 Python 环境中运行 `python -m pip install -r requirements-test.txt`。后端使用 JDK 17，Windows 下请确认 `JAVA_HOME` 和 `javac` 指向同一套 JDK。详见[验证记录](docs/VERIFICATION.md)。
+### 自动化测试与云端 CI
+
+每次推送代码、创建或更新 PR 时，GitHub Actions 都会运行 [Offline checks](.github/workflows/offline.yml)。在 [运行记录](https://github.com/RobotArm-Team/robotic-arm-project/actions/workflows/offline.yml) 中选择提交可查看各步骤的日志，也可点击 **Run workflow** 手动选择分支运行。页首徽章显示主线状态，当前 PR 的结果见 **Checks**。
+
+云端使用 Ubuntu、Python 3.11、Node.js 22 和 JDK 17。测试使用模拟控制器和 H2 内存数据库，禁用 GPU，不驱动机械臂。依赖板端语音服务的 VoiceStatusTests 默认跳过。
+
+[本地复核记录](docs/VERIFICATION.md)中共有 **287 项通过，1 项跳过**，其中手势与语音 45 项、视觉与模拟控制及数据工具 228 项、前端 13 项、后端 1 项通过。现场抓取和入筐效果需单独验证。
+
+### 按模块运行
+
+各行从仓库根目录独立执行。先按上方零硬件运行步骤安装测试依赖。后端需要 JDK 17，Linux 下可在 src/backend 运行 `sh mvnw -B test`。
 
 | 范围 | 命令 | 说明 |
 | --- | --- | --- |
@@ -308,7 +313,7 @@ node server.mjs     # 或 npm start
 | 手势（pytest） | `cd src/gesture && python -m pytest tests -v` | 几何分类、确认门控、时序平滑 |
 | 控制 | `python -m pytest src/control/tests/ -q` | Mock 控制器、安全门禁、状态机 |
 | 视觉门控 | `python -m pytest src/vision/tests -q` | 多帧稳定确认 |
-| 反馈样本 | `python -m pytest tools -q` | 反馈导出、复核、合并与数据集预检 |
+| 反馈与数据 | `python -m pytest tools -q` | 反馈复核、负样本纠正、标签配对和越界检查 |
 | 后端 | `cd src/backend && .\mvnw.cmd test` | JUnit 测试 |
 | 前端 | `cd src/web && node --test *.test.js` | 13 项，Node 原生测试 |
 
@@ -336,20 +341,9 @@ node server.mjs     # 或 npm start
 | 手势 / 语音动作映射 | [gesture-action-mapping.md](docs/architecture/gesture-action-mapping.md) · [voice-action-mapping.md](docs/architecture/voice-action-mapping.md) |
 | Web 接口契约（OpenAPI 3.0） | [api/openapi.yaml](api/openapi.yaml) · [api/README.md](api/README.md) |
 | 固定分拣运行手册 | [docs/fixed-sort-gesture-runbook.md](docs/fixed-sort-gesture-runbook.md) |
+| 自动化测试与交付 | [测试记录](docs/VERIFICATION.md) · [工作流配置](.github/workflows/offline.yml) |
 | 视觉数据集与训练基线 | [docs/vision/](docs/vision/) |
 | 需求—任务—交付物追溯 | [docs/TRACEABILITY.md](docs/TRACEABILITY.md) |
 | 变更日志 | [docs/CHANGELOG.md](docs/CHANGELOG.md) |
 
 ---
-
-## 成员分工与许可证
-
-| 成员 | 职责 | 交付与验证 | 工作量 |
-| --- | --- | --- | --- |
-| 胡悦佳 | 手势与语音交互 | 7 类手势、6 条语音指令，45 项单测通过 | 25% |
-| 王奕涵 | 视觉识别与集成 | 四类垃圾识别、v4 板端部署，mAP@0.5 达 99.4% | 25% |
-| 杨静丽 | 机械臂标定与分拣 | 多点标定、工作区内定位和多块平铺分拣 | 25% |
-| 刘益彤 | 全栈管理平台 | 接入四路服务，支持任务回查与异常记录 | 25% |
-
-
-本仓库采用 [Apache License 2.0](LICENSE)。课程材料的使用范围另见[材料说明](docs/course-reference/materials/README.md)。
